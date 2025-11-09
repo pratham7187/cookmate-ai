@@ -1,0 +1,111 @@
+Perfect 👍 You’ve got a complete AI Cook Bot script here.
+Below is a step-by-step usage guide explaining how to run and interact with it properly 👇
+
+🧠 What This Bot Does
+
+This AI Cook Bot listens to your voice or text to find a matching recipe from your CSV file.
+It then reads aloud ingredients and step-by-step instructions, and lets you pause/resume using voice or keyboard.
+
+🧩 1. Setup & Requirements
+🧰 Install dependencies
+
+Run this in your terminal (or Command Prompt):
+
+pip install pandas pyttsx3 SpeechRecognition scikit-learn pyaudio
+
+
+⚠️ If pyaudio fails, install it using:
+
+For Windows:
+
+pip install pipwin
+pipwin install pyaudio
+
+📂 2. Folder Setup
+
+Keep these files in the same folder:
+
+📁 cook-bot/
+ ├── test.py
+ └── IndianRecipes_English.csv
+
+
+Your CSV must have exactly these columns:
+
+RecipeName,Ingredients,Instructions
+
+
+Example:
+
+RecipeName,Ingredients,Instructions
+Paneer Butter Masala,"Paneer, Tomatoes, Butter, Cream","Add butter, cook tomato paste, add paneer and cream"
+
+▶️ 3. Run the Bot
+
+Run:
+
+python test.py
+
+
+You’ll hear:
+
+“This is your AI Cook Bot. What would you like to cook today?”
+
+💬 4. How to Use It
+🗣 Option 1 – Speak
+
+When prompted:
+
+Press Enter to speak or type recipe name:
+
+
+→ Press Enter
+→ Then say your recipe name (e.g., “paneer butter masala”)
+
+💻 Option 2 – Type
+
+Just type your recipe name and hit Enter.
+
+🎧 5. Controls While Reading
+Action	How to Trigger	Description
+Pause (Stop)	Say “stop” or type stop	Bot pauses reading
+Resume	Say “continue” or press Enter	Bot continues reading
+Exit program	Type exit	Ends the bot completely
+
+✅ You can use both voice and keyboard to control it anytime.
+
+🎙️ 6. Example Interaction
+This is your AI Cook Bot. What would you like to cook today?
+
+💡 Type 'stop' or say 'stop' to pause. Press Enter or say 'continue' to resume.
+
+Type or say a recipe name (or 'exit' to quit).
+Press Enter to speak or type recipe name: butter chicken
+
+You said: butter chicken
+🗣️ I found the recipe for Butter Chicken Recipe.
+🗣️ Here are the ingredients:
+🗣️ Chicken pieces
+🗣️ Butter
+🗣️ Cream
+🗣️ Tomato puree
+🗣️ Now let's start cooking!
+🗣️ Step 1: Heat butter and cook the chicken...
+
+
+Then, if you say:
+
+“Stop”
+It will pause.
+
+And when you say:
+
+“Continue”
+It resumes reading.
+
+🧩 7. Common Issues
+Problem	Fix
+❌ Bot says wrong recipe (like “peanut butter chicken”)	Try saying or typing more specific recipe names (≥2 words).
+❌ Bot doesn’t speak	Make sure your speakers are working and pyttsx3 installed correctly.
+❌ “Microphone not found”	Check microphone permissions in Windows privacy settings.
+❌ CSV not found	Ensure IndianRecipes_English.csv is in same folder as test.py.

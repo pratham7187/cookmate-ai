@@ -1,161 +1,260 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>CookMate – AI Voice Chef</title>
-  <link rel="stylesheet" href="/static/style.css">
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>CookMate · AI Voice Chef</title>
+  <link rel="stylesheet" href="/static/style.css"/>
+  <link rel="preconnect" href="https://fonts.googleapis.com"/>
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet"/>
+<script src="https://cdn.builder.io/js/editor"></script>
+
 </head>
 <body>
-  <div class="container">
-    <!-- Auth Modal -->
-    <div class="overlay hidden" id="authOverlay">
-      <div class="modal">
-        <button class="closeBtn">&times;</button>
-        <div class="auth-logo">
-          <h2>🍳 CookMate</h2>
-        </div>
-        <div class="auth-tabs">
-          <button class="auth-tab active" data-tab="login">Login</button>
-          <button class="auth-tab" data-tab="register">Register</button>
-        </div>
-        <form id="authForm">
-          <div class="input-group">
-            <label for="authEmail">Email</label>
-            <input type="email" id="authEmail" placeholder="your@email.com" required>
-          </div>
-          <div class="input-group">
-            <label for="authPassword">Password</label>
-            <input type="password" id="authPassword" placeholder="••••••••" required>
-          </div>
-          <div class="auth-error hidden">⚠️ Error message</div>
-          <button type="submit" class="btn primary full-width" id="authSubmit">Login</button>
-        </form>
-      </div>
-    </div>
-
-    <!-- Header -->
-    <div class="logo-bar">
+  <header class="logo-bar">
+    <div class="container row between header-content">
       <div class="logo">
-        <span style="font-size:32px;">🍳</span>
-        <span style="font-size:20px;">CookMate</span>
+        <img src="https://cdn.builder.io/api/v1/image/assets%2Fe256069a7c8f42029a89a123ea3f7d52%2F77faf2be15444547821fa1606aa4180d?format=webp&width=800" alt="CookMate Logo" class="logo-img"/>
+        <span>CookMate · AI Voice Chef</span>
       </div>
-      <div class="search-voice">
-        <input type="search" id="globalSearch" placeholder="Search recipes...">
-        <button id="voiceBtn">🎙️</button>
-      </div>
+      <nav class="nav">
+        <a href="/home" data-route="home" class="nav-link active">Home</a>
+        <a href="/recipes" data-route="recipes" class="nav-link">Recipes</a>
+        <a href="/recipe-detail" data-route="recipe-detail" class="nav-link">Recipe</a>
+        <a href="/pantry" data-route="pantry" class="nav-link">Pantry</a>
+        <a href="/profile" data-route="profile" class="nav-link">Profile</a>
+        <a href="/feedback" data-route="feedback" class="nav-link">Feedback</a>
+        <a href="/admin" data-route="admin" class="nav-link">Admin</a>
+        <button id="loginBtn" class="btn alt">Login</button>
+        <button id="logoutBtn" class="btn alt" style="display:none">Logout</button>
+      </nav>
     </div>
+  </header>
 
-    <div class="main">
-      <!-- Sidebar -->
-      <aside class="sidebar">
-        <div class="side-title">Navigation</div>
-        <div class="side-list">
-          <button class="side-btn" data-route="home">
-            <span class="icon">🏠</span>
-            <span>Home</span>
-          </button>
-          <button class="side-btn" data-route="recipes">
-            <span class="icon">📚</span>
-            <span>All Recipes</span>
-          </button>
-          <button class="side-btn" data-route="pantry">
-            <span class="icon">🥫</span>
-            <span>My Pantry</span>
-          </button>
-          <button class="side-btn" data-route="profile">
-            <span class="icon">👤</span>
-            <span>Profile</span>
-          </button>
-          <button class="side-btn" data-route="feedback">
-            <span class="icon">💬</span>
-            <span>Feedback</span>
-          </button>
-        </div>
-      </aside>
-
-      <!-- Content -->
-      <div class="content">
-        <!-- Home View -->
-        <div class="view active" id="home">
-          <div class="card hero">
-            <div class="hero-left">
-              <h1 class="hero-title">🍳 CookMate – your AI voice chef</h1>
-              <p class="hero-sub">Get step-by-step voice-guided recipes, pantry-driven suggestions, and smart ingredient substitutions.</p>
-            </div>
-          </div>
-          <div class="card">
-            <h3>Featured Recipes</h3>
-            <div class="grid" id="featuredGrid">
-              <p class="muted">Loading recipes...</p>
-            </div>
+  <main>
+    <section id="home" class="view active">
+      <div class="container">
+        <div id="greetingBanner" class="greeting-banner hidden">
+          <div class="greeting-content">
+            <h2 id="greetingText" class="greeting-title">Welcome back!</h2>
+            <p class="greeting-subtitle">Ready to cook something amazing with what you've got?</p>
           </div>
         </div>
-
-        <!-- All Recipes View -->
-        <div class="view" id="recipes">
-          <div class="card">
-            <h3>All Recipes</h3>
-            <div id="recipesList">
-              <p class="muted">Loading recipes...</p>
-            </div>
+        <div class="search-bar-section">
+          <div class="search-bar-wrapper">
+            <input type="text" id="searchBox" placeholder="Search dishes, cuisines, or ingredients..." class="search-bar-input"/>
           </div>
         </div>
+        <h3>Featured Recipes</h3>
+        <div id="featuredGrid" class="grid"></div>
+      </div>
+    </section>
 
-        <!-- Recipe Detail View -->
-        <div class="view" id="recipe-detail">
-          <div id="recipeDetail">
-            <p class="muted">Loading recipe details...</p>
+    <section id="recipes" class="view">
+      <div class="container">
+        <div class="search-bar-section">
+          <div class="search-bar-wrapper">
+            <input type="text" id="recipesSearchBox" placeholder="Search dishes, cuisines, or ingredients..." class="search-bar-input"/>
+          </div>
+        </div>
+        <h3>All Recipes</h3>
+        <div id="recipesGrid" class="grid"></div>
+      </div>
+    </section>
+
+    <section id="recipe-detail" class="view">
+      <div class="container">
+        <div id="recipeDetail" class="detail-wrap">Select a recipe to view details...</div>
+      </div>
+    </section>
+
+    <section id="pantry" class="view">
+      <div class="container">
+        <div class="pantry-header">
+          <h3 style="margin:0 0 16px">My Pantry</h3>
+          <p class="muted">Add ingredients you have at home. We'll find recipes you can make!</p>
+        </div>
+
+        <div class="pantry-input-section">
+          <div class="row" style="margin:8px 0;gap:8px">
+            <input type="text" id="pantryInput" placeholder="Add ingredient e.g., Sugar, Tomato, Onion" style="flex:1;min-width:220px"/>
+            <input type="number" id="pantryExpiry" min="1" max="60" value="7" style="width:120px" title="Days until expiry"/>
+            <button class="btn" id="addPantryBtn">Add</button>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:8px">
+            <button class="btn alt" id="matchRecipesBtn">Find Matching Recipes</button>
+            <button class="btn alt" id="clearPantryBtn">Clear All</button>
+            <button class="btn alt btn-view-shopping">View Shopping List</button>
           </div>
         </div>
 
-        <!-- Pantry View -->
-        <div class="view" id="pantry">
-          <div class="card">
-            <h3>My Pantry</h3>
-            <div class="row" style="margin-bottom:16px;">
-              <input type="text" id="pantryInput" placeholder="Item name">
-              <input type="number" id="pantryExpiry" placeholder="Days" value="7" min="1" style="max-width:100px;">
-              <button class="btn" id="addPantryBtn">Add Item</button>
-            </div>
-            <div id="pantryList"></div>
-          </div>
+        <div class="pantry-items-section" style="margin-top:20px">
+          <h4>Your Ingredients</h4>
+          <div id="pantryList" class="grid" style="grid-template-columns:1fr"></div>
         </div>
 
-        <!-- Feedback View -->
-        <div class="view" id="feedback">
-          <div class="card">
-            <h3>Cooking Feedback</h3>
-            <p class="muted">Share your experience or suggest improvements</p>
-            <textarea id="fbText" placeholder="Your feedback..."></textarea>
-            <button class="btn" id="submitFb" style="margin-top:12px;">Submit Feedback</button>
+        <div id="shoppingListView" style="display:none;margin-top:24px;padding:16px;background:#fff;border-radius:12px;border:1px solid #e2e8f0">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+            <h4 style="margin:0">Shopping List</h4>
+            <button class="btn-view-shopping btn alt" style="padding:4px 12px">Hide</button>
           </div>
+          <div id="shoppingListContainer"></div>
         </div>
 
-        <!-- Admin View -->
-        <div class="view" id="admin">
-          <div class="card">
-            <h3>Admin Dashboard</h3>
-            <div id="adminStats">
-              <p class="muted">Loading stats...</p>
-            </div>
-          </div>
-        </div>
-
-        <!-- Profile View -->
-        <div class="view" id="profile">
-          <div class="card">
-            <h3>User Profile</h3>
-            <div id="profileInfo">
-              <p class="muted">Name: Guest</p>
-              <p class="muted">Email: guest@example.com</p>
-            </div>
+        <div id="matchedRecipesContainer" style="display:none;margin-top:24px">
+          <div style="margin-bottom:16px">
+            <h4 style="margin:0 0 8px">Matching Recipes</h4>
+            <p class="muted" style="margin:0">Recipes with 70% or more of ingredients available</p>
           </div>
         </div>
       </div>
+    </section>
+
+    <section id="profile" class="view">
+      <div class="container">
+        <h3>User Profile</h3>
+        <div id="profileInfo" class="card"></div>
+      </div>
+    </section>
+
+    <section id="feedback" class="view">
+      <div class="container">
+        <h3>Recipe Feedback & Ratings</h3>
+        <div class="card" style="margin-bottom:20px;padding:16px">
+          <div style="margin-bottom:12px">
+            <label style="font-weight:600;display:block;margin-bottom:8px">Select a recipe to view feedback:</label>
+            <select id="feedbackRecipeSelect" style="width:100%;padding:10px;border:1px solid #e2e8f0;border-radius:8px;font-size:14px">
+              <option value="">-- Choose a recipe --</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="feedbackDetailsView" style="display:none">
+          <div class="card" style="margin-bottom:20px;padding:16px">
+            <div style="display:flex;justify-content:space-between;align-items:start;margin-bottom:16px">
+              <div>
+                <h4 id="selectedRecipeName" style="margin:0;font-size:18px"></h4>
+                <div id="recipeRatingSummary" class="muted" style="margin-top:8px"></div>
+              </div>
+            </div>
+
+            <div id="feedbacksList" style="margin-top:16px">
+              <div class="muted">Loading feedback...</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" style="padding:16px;margin-top:20px;border-top:1px solid #e2e8f0;padding-top:16px">
+          <h4 style="margin-top:0">General Feedback</h4>
+          <textarea id="fbText" rows="4" class="textarea" placeholder="Share your overall experience or suggest improvements"></textarea>
+          <div style="height:8px"></div>
+          <button class="btn" id="submitFb">Submit</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="admin" class="view">
+      <div class="container">
+        <h3>Admin Dashboard</h3>
+
+        <div class="admin-section">
+          <h4>Add Dish from Training CSV</h4>
+          <div class="admin-form card">
+            <div class="input-group">
+              <label for="adminDishName">Dish Name (exact match)</label>
+              <input type="text" id="adminDishName" placeholder="e.g., Masala Dosa, Paneer Butter Masala" />
+            </div>
+
+            <div class="input-group">
+              <label for="adminDishPhoto">Upload Dish Photo</label>
+              <input type="file" id="adminDishPhoto" accept="image/*" />
+            </div>
+
+            <div class="row">
+              <button class="btn" id="adminSearchBtn">Search (exact)</button>
+              <button class="btn alt" id="adminGenerateBtn">Generate with Gemini</button>
+              <button class="btn" id="adminApproveBtn" disabled>Approve & Save</button>
+            </div>
+
+            <div id="adminSearchResult" class="admin-result card hidden" style="margin-top:12px"></div>
+            <div id="adminPreviewBox" class="card hidden" style="margin-top:12px"></div>
+            <div id="adminGeminiStatus" class="admin-status muted" style="margin-top:8px"></div>
+
+            <button class="btn alt" id="adminUploadBtn" style="margin-top:12px">Upload Dish (from CSV)</button>
+            <div id="adminUploadStatus" class="admin-status muted" style="margin-top:8px"></div>
+          </div>
+        </div>
+
+        <div class="admin-section" style="margin-top:24px">
+          <h4>Added Dishes</h4>
+          <div id="adminDishesList" class="grid"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="overlay hidden" id="voiceFeedbackOverlay">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>How was your dish?</h3>
+        <button id="voiceFeedbackClose" class="closeBtn">×</button>
+      </div>
+      <div id="voiceFeedbackContent">
+        <div id="saltFeedbackSection">
+          <p class="modal-label">How was the salt level?</p>
+          <div class="feedback-buttons">
+            <button class="btn-feedback" data-feedback="salt-less">😋 Too Salty</button>
+            <button class="btn-feedback" data-feedback="salt-perfect">✨ Perfect</button>
+            <button class="btn-feedback" data-feedback="salt-more">😋 Too Bland</button>
+          </div>
+        </div>
+        <div id="spiceFeedbackSection" class="hidden" style="margin-top:16px">
+          <p class="modal-label">How was the spice level?</p>
+          <div class="feedback-buttons">
+            <button class="btn-feedback" data-feedback="spice-less">🌶️ Too Spicy</button>
+            <button class="btn-feedback" data-feedback="spice-perfect">✨ Perfect</button>
+            <button class="btn-feedback" data-feedback="spice-more">���️ Not Spicy Enough</button>
+          </div>
+        </div>
+      </div>
+      <p class="muted" style="text-align:center;margin-top:12px;font-size:12px">Or just say your feedback using voice</p>
     </div>
   </div>
 
+  <div class="overlay hidden" id="authOverlay">
+    <div class="modal">
+      <button id="authClose" class="closeBtn">×</button>
+      <div class="auth-logo"><h2>CookMate</h2></div>
+      <form id="authForm">
+        <div class="input-group" id="authNameGroup" style="display:none">
+          <label for="authName">What should we call you?</label>
+          <input type="text" id="authName" placeholder="Your name" />
+        </div>
+        <div class="input-group">
+          <label for="authEmail">Email</label>
+          <input type="email" id="authEmail" placeholder="you@example.com" required />
+        </div>
+        <div class="input-group">
+          <label for="authPass">Password</label>
+          <input type="password" id="authPass" placeholder="********" required />
+        </div>
+        <div class="auth-error hidden" id="authErr">Error message</div>
+        <div class="row">
+          <button type="button" class="btn primary full-width" id="authLogin">Login</button>
+          <button type="button" class="btn alt full-width" id="authRegister">Register</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <footer>
+    <div class="container">
+      <small>🍳 CookMate · AI Voice Chef · <a data-route="recipes" href="/recipes">Recipes</a> · <a data-route="pantry" href="/pantry">Pantry</a> · <a data-route="feedback" href="/feedback">Feedback</a></small>
+    </div>
+  </footer>
+
   <script src="/static/app.js"></script>
+  <script src="/static/pantry.js"></script>
 </body>
 </html>

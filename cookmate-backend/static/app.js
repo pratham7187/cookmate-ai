@@ -1,760 +1,2331 @@
-const state = { 
-  currentView: 'home', 
-  currentUser: null, 
-  recipes: [], 
-  allRecipes: [], 
-  selectedRecipe: null, 
-  pendingRoute: null,
-  voiceMode: {
-    active: false,
-    currentStep: 0,
-    recognition: null,
-    synthesis: null
+const API = location.origin;
+
+const state = {
+  currentView: 'home',
+  currentUser: null,
+  currentUserName: null,
+  recipes: [],
+  allRecipes: [],
+  selectedRecipe: null,
+  adminDishes: [],
+  voiceMode: { active: false, ctx: null, mediaRecorder: null },
+  recipeSubstitutions: {},
+  appliedSubstitutions: {},
+  scaledIngredients: [],
+  waitingForStepsReadout: false,
+  ingredientsManuallyEdited: false
+};
+
+const ADMIN_EMAIL = 'admin@gmail.com';
+
+// Cleanup function to stop all voice activities
+function stopAllVoiceActivities() {
+  try {
+    // Stop speech synthesis
+    if ('speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.pause();
+    }
+  } catch (e) {
+    console.error('Error stopping speech synthesis:', e);
   }
-}; 
 
-const API = 'http://localhost:5000'; 
-let currentUtterance = null;
-
-// DOM Helpers 
-const qs = (s, el = document) => el.querySelector(s); 
-const qsa = (s, el = document) => Array.from(el.querySelectorAll(s)); 
-const on = (el, ev, fn) => el && el.addEventListener(ev, fn); 
-
-// UTILS 
-function escapeHtml(s) { 
-  if (!s && s !== 0) return ''; 
-  return String(s) 
-    .replace(/&/g,'&amp;') 
-    .replace(/</g,'&lt;') 
-    .replace(/>/g,'&gt;') 
-    .replace(/\"/g,'&quot;') 
-    .replace(/'/g,'&#39;'); 
-} 
-
-function getRecipeImageUrl(recipe) { 
-  if (!recipe) return `${API}/static/images/default-recipe.jpg`; 
-  if (!recipe.img) { 
-    const name = (recipe.title || recipe.name || 'default-recipe').toLowerCase().replace(/ /g, '_'); 
-    return `${API}/static/images/${name}.jpg`; 
-  } 
-  return recipe.img.startsWith('/') ? `${API}${recipe.img}` : `${API}/static/images/${recipe.img}`; 
-} 
-
-function setActiveNav(route) { 
-  qsa('.side-btn, .nav-link').forEach(el => el.classList.toggle('active', el.dataset.route === route)); 
-} 
-
-// INITIALIZATION 
-document.addEventListener('DOMContentLoaded', async () => { 
-  initUIBindings(); 
-  setupAuth(); 
-  setupVoiceRecognition(); 
-  setupSearch(); 
-  setupLogoutBinding(); 
-  initVoiceMode();
-  await fetchRecipes(); 
-  const path = window.location.pathname.slice(1) || 'home'; 
-  const validViews = ['home','recipes','recipe-detail','pantry','profile','feedback','admin']; 
-  const route = validViews.includes(path) ? path : 'home'; 
-  navigateToRoute(route); 
-  window.addEventListener('popstate', () => { 
-    const route = window.location.pathname.slice(1) || 'home'; 
-    navigateToRoute(route); 
-  }); 
-}); 
-
-// UI BINDINGS 
-function initUIBindings() { 
-  document.addEventListener('click', (e) => { 
-    const navItem = e.target.closest('[data-route]'); 
-    if (navItem) { 
-      e.preventDefault(); 
-      navigateToRoute(navItem.dataset.route); 
-      return; 
-    } 
-    const card = e.target.closest('.recipe-card'); 
-    if (card) { 
-      const id = card.dataset.id; 
-      const recipe = state.recipes.find(r => r.id === id); 
-      if (recipe) { 
-        state.selectedRecipe = recipe; 
-        navigateToRoute('recipe-detail'); 
-      } 
-    } 
-    if (e.target.matches('.pantry-delete')) { 
-      deletePantryItem(e.target.dataset.id); 
-    } 
-  }); 
-  on(qs('#addPantryBtn'), 'click', () => { 
-    const name = qs('#pantryInput')?.value?.trim(); 
-    const expiry = qs('#pantryExpiry')?.value || 7; 
-    if (!name) return alert('Enter item name'); 
-    if (!state.currentUser) { 
-      state.pendingRoute = 'pantry'; 
-      showAuthModal(); 
-      return; 
-    } 
-    addPantryItem(name, expiry); 
-    qs('#pantryInput').value = ''; 
-  }); 
-  on(qs('#submitFb'), 'click', async () => { 
-    const text = qs('#fbText')?.value?.trim(); 
-    if (!text) return alert('Enter feedback'); 
-    try { 
-      await fetch(`${API}/api/feedback`, { 
-        method: 'POST', 
-        headers: { 'Content-Type': 'application/json' }, 
-        body: JSON.stringify({ user: state.currentUser?.email || 'guest', text }) 
-      }); 
-      alert('Thanks. Feedback submitted.'); 
-      if (qs('#fbText')) qs('#fbText').value = ''; 
-    } catch (err) { 
-      alert('Failed to submit feedback'); 
-    } 
-  }); 
-} 
-
-// ROUTING 
-function navigateToRoute(route) { 
-  if (!route) route = 'home'; 
-  const view = qs(`#${route}`); 
-  if (!view) return; 
-  const protectedRoutes = ['pantry', 'profile', 'feedback', 'admin']; 
-  if (protectedRoutes.includes(route) && !state.currentUser) { 
-    state.pendingRoute = route; 
-    showAuthModal(); 
-    return; 
-  } 
-  if (route === 'admin' && !state.currentUser?.isAdmin) { 
-    alert('Access denied – admin only'); 
-    route = 'home'; 
-  } 
-  
-  // Stop voice mode when navigating away from recipe-detail
-  if (state.currentView === 'recipe-detail' && route !== 'recipe-detail') {
-    stopVoiceMode();
+  try {
+    // Stop speech recognition if active
+    if (state.voiceMode.active) {
+      state.voiceMode.active = false;
+      try { stopCommandRecognition(); } catch (e) {}
+    }
+  } catch (e) {
+    console.error('Error stopping speech recognition:', e);
   }
-  
-  try { 
-    window.history.pushState({}, '', `/${route}`); 
-  } catch {} 
-  qsa('.view').forEach(v => { 
-    v.classList.remove('active'); 
-    v.style.display = 'none'; 
-  }); 
-  view.classList.add('active'); 
-  view.style.display = 'block'; 
-  setActiveNav(route); 
-  renderContent(route); 
-  state.currentView = route; 
-  window.scrollTo(0, 0); 
-} 
 
-// RENDERING 
-function renderContent(route) { 
-  switch (route) { 
-    case 'home': 
-      renderFeatured(); 
-      break; 
-    case 'recipes': 
-      renderRecipes(); 
-      break; 
-    case 'recipe-detail': 
-      if (state.selectedRecipe) renderRecipeDetail(state.selectedRecipe); 
-      break; 
-    case 'pantry': 
-      renderPantry(); 
-      break; 
-    case 'profile': 
-      renderProfile(); 
-      break; 
-    case 'feedback': 
-      renderFeedback(); 
-      break; 
-    case 'admin': 
-      renderAdmin(); 
-      break; 
-  } 
-} 
+  try {
+    // Stop any audio playback
+    if (state.voiceMode.currentAudio) {
+      try {
+        state.voiceMode.currentAudio.pause();
+        state.voiceMode.currentAudio.currentTime = 0;
+      } catch (e) {}
+      try {
+        if (state.voiceMode.currentAudio.src && state.voiceMode.currentAudio.src.startsWith('blob:')) {
+          URL.revokeObjectURL(state.voiceMode.currentAudio.src);
+        }
+      } catch (e) {}
+      state.voiceMode.currentAudio = null;
+    }
+  } catch (e) {
+    console.error('Error stopping audio:', e);
+  }
 
-// FETCH DATA 
-async function fetchRecipes() { 
-  try { 
-    const res = await fetch(`${API}/api/recipes`); 
-    if (!res.ok) throw new Error('Failed to fetch recipes'); 
-    const data = await res.json(); 
-    state.recipes = data.map(r => ({ 
-      ...r, 
-      id: (r.id || (r.name || r.title || '').toLowerCase().replace(/ /g, '-')) 
-    })); 
-    state.allRecipes = [...state.recipes]; 
-  } catch (err) { 
-    // silent
-  } 
-} 
+  try {
+    // Stop media recorder if active
+    if (state.voiceMode.mediaRecorder && state.voiceMode.mediaRecorder.state !== 'inactive') {
+      try { state.voiceMode.mediaRecorder.stop(); } catch (e) {}
+    }
+  } catch (e) {
+    console.error('Error stopping media recorder:', e);
+  }
+}
 
-// FEATURED + RECIPES 
-function renderFeatured() { 
-  const grid = qs('#featuredGrid'); 
-  if (!grid) return; 
-  const featured = state.recipes.slice(0, 6); 
-  grid.innerHTML = featured.map(r => `
-    <div class="recipe-card" data-id="${r.id}">
-      <div class="recipe-img" style="background-image:url('${getRecipeImageUrl(r)}')"></div>
+// Cleanup on page unload
+window.addEventListener('beforeunload', stopAllVoiceActivities);
+
+// Cleanup when page visibility changes
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    stopAllVoiceActivities();
+  }
+});
+
+document.addEventListener('DOMContentLoaded', async () => {
+  initUI();
+  setupAuth();
+  setupFeedbackUI();
+  updateAdminUI();
+  await loadRecipes();
+  await loadAdminDishes();
+  const path = (location.pathname.slice(1) || 'home');
+  const route = ['home','recipes','recipe-detail','pantry','profile','feedback','admin'].includes(path) ? path : 'home';
+  navigate(route);
+  window.addEventListener('popstate', () => navigate((location.pathname.slice(1) || 'home')));
+});
+
+// Access control
+function requireLogin(route) {
+  const protectedRoutes = ['pantry','profile','feedback'];
+  if (protectedRoutes.includes(route) && !state.currentUser) {
+    const ov = document.querySelector('#authOverlay'); if (ov) { ov.style.display='flex'; ov.classList.remove('hidden'); }
+    return 'home';
+  }
+  if (route === 'admin') {
+    if (!state.currentUser || state.currentUser.email !== ADMIN_EMAIL) {
+      alert('Admin only'); return 'home';
+    }
+  }
+  return route;
+}
+
+// UI helpers
+function qs(s, el = document) { return el.querySelector(s); }
+function qsa(s, el = document) { return Array.from(el.querySelectorAll(s)); }
+function on(el, ev, fn) { el && el.addEventListener(ev, fn); }
+function to_recipe_id(name) { return (name || '').toLowerCase().replace(/\s+/g, '-'); }
+
+function parseIngredient(ingStr) {
+  /**
+   * Token-based parser to avoid mangled letters.
+   * Finds qty/unit tokens and removes them, preserving the remaining tokens as the name.
+   */
+  if (!ingStr || typeof ingStr !== 'string') return { name: '', qty: '', unit: '' };
+  let s = ingStr.trim();
+  if (!s) return { name: '', qty: '', unit: '' };
+
+  // Normalize some punctuation
+  s = s.replace(/[(),]/g, ' ').replace(/\s+/g, ' ').trim();
+
+  const units = ['kg','g','mg','lb','oz','cup','cups','tbsp','tbs','tsp','ml','l','litre','liter','piece','pieces','pinch','dash','handful','clove','cloves','leaf','leaves','stick','sticks','strand','strands','inch','cm','mm'];
+  const unitSet = new Set(units.map(u => u.toLowerCase()));
+
+  const tokens = s.split(/\s+/);
+  let qty = '';
+  let unit = '';
+  let qtyIndex = -1;
+  let unitIndex = -1;
+
+  const numRe = /^[0-9]+(?:[\.\/][0-9]+)?$/; // 1, 1.5, 1/2
+  const attachedRe = /^([0-9]+(?:[\.\/][0-9]+)?)([a-zA-Z]+)$/; // 1G or 1g
+
+  // First pass: find token that is number or attached number+unit
+  for (let i = 0; i < tokens.length; i++) {
+    const tk = tokens[i];
+    if (numRe.test(tk)) {
+      qty = tk; qtyIndex = i;
+      // check next token for unit
+      if (i + 1 < tokens.length && unitSet.has(tokens[i+1].toLowerCase())) { unit = tokens[i+1].toLowerCase(); unitIndex = i+1; }
+      break;
+    }
+    const m = tk.match(attachedRe);
+    if (m) {
+      qty = m[1]; unit = m[2].toLowerCase(); qtyIndex = i; unitIndex = i; break;
+    }
+    // detect units alone with adjacent quantity after
+    if (unitSet.has(tk.toLowerCase())) {
+      // if previous token is number, use that
+      if (i - 1 >= 0 && numRe.test(tokens[i-1])) { qty = tokens[i-1]; qtyIndex = i-1; unit = tk.toLowerCase(); unitIndex = i; break; }
+      // if next token is number, unit-before-qty style
+      if (i + 1 < tokens.length && numRe.test(tokens[i+1])) { qty = tokens[i+1]; qtyIndex = i+1; unit = tk.toLowerCase(); unitIndex = i; break; }
+    }
+  }
+
+  // If not found, attempt to detect patterns like '1 G' where 'G' alone might be uppercase
+  if (!qty) {
+    for (let i = 0; i < tokens.length; i++) {
+      const t = tokens[i];
+      if (attachedRe.test(t)) { const mm = t.match(attachedRe); qty = mm[1]; unit = mm[2].toLowerCase(); qtyIndex = i; unitIndex = i; break; }
+    }
+  }
+
+  // Build name tokens excluding qty/unit indices
+  const nameTokens = [];
+  for (let i = 0; i < tokens.length; i++) {
+    if (i === qtyIndex || i === unitIndex) continue;
+    // Skip lone hyphens/slashes and stray plural marker 's'
+    const tk = tokens[i];
+    if (/^[-:\/]$/.test(tk)) continue;
+    if (/^s\.?$/i.test(tk)) continue;
+    nameTokens.push(tk);
+  }
+
+  const name = nameTokens.join(' ').trim();
+
+  // parse qty numeric if present
+  let qtyVal = '';
+  if (qty) {
+    if (qty.includes('/')) {
+      const p = qty.split('/'); qtyVal = (parseFloat(p[0]) || 0) / (parseFloat(p[1]) || 1);
+    } else { qtyVal = parseFloat(qty); }
+  }
+
+  return { name: name || ingStr.replace(/\s+/g,' ').trim(), qty: qty ? qtyVal : '', unit: unit || '' };
+}
+
+function navigate(route) {
+  route = requireLogin(route);
+  qsa('.view').forEach(v => { v.classList.remove('active'); v.style.display='none'; });
+  const el = qs(`#${route}`);
+  if (el) { el.classList.add('active'); el.style.display='block'; }
+  qsa('.nav-link').forEach(a => a.classList.toggle('active', a.dataset.route === route));
+  try { history.pushState({}, '', `/${route}`); } catch {}
+  if (route === 'home') renderHome();
+  if (route === 'recipes') renderRecipes();
+  if (route === 'recipe-detail') {
+    if (state.selectedRecipe) renderRecipeDetail(state.selectedRecipe);
+    else qs('#recipeDetail').innerHTML = '<div class="muted">Select a recipe from Home or Recipes.</div>';
+  }
+  if (route === 'pantry' && typeof pantryManager !== 'undefined') {
+    pantryManager.initialize();
+  }
+  if (route === 'feedback') {
+    loadFeedbackPage();
+  }
+  if (route === 'admin') renderAdmin();
+}
+
+function attachAdminDishListeners() {
+  qsa('.admin-recipe').forEach(card => {
+    card.addEventListener('click', (e) => {
+      e.preventDefault();
+      const dishName = card.dataset.dishName;
+      const btn = card.querySelector('.voice-btn');
+      if (e.target === btn || btn.contains(e.target)) {
+        startAdminDishVoiceMode(dishName);
+      }
+    });
+  });
+}
+
+function setupFeedbackUI() {
+  on(qs('#voiceFeedbackClose'), 'click', hideVoiceFeedback);
+}
+
+function initUI() {
+  document.addEventListener('click', (e) => {
+    const nav = e.target.closest('.nav-link');
+    if (nav) { e.preventDefault(); navigate(nav.dataset.route); return; }
+    const card = e.target.closest('.recipe-card');
+    if (card) {
+      const id = card.dataset.id || card.dataset.adminDish;
+      // try adminDishes first
+      const adm = state.adminDishes.find(r => r.id === id);
+      if (adm) {
+        // Build a minimal recipe object for detail view
+        // Use parsed ingredients if available, otherwise parse from string
+        let ing_objs = [];
+        if (adm.ingredients_parsed && Array.isArray(adm.ingredients_parsed)) {
+          ing_objs = adm.ingredients_parsed;
+        } else {
+          ing_objs = (adm.ingredients || '').split(',').map(i => parseIngredient(i.trim()));
+        }
+
+        state.selectedRecipe = {
+          id: adm.id,
+          name: adm.name,
+          cuisine: adm.cuisine || 'Indian',
+          time: adm.time || '',
+          img: adm.photo || adm.img || '',
+          ingredients: ing_objs,
+          basic_ingredients: [],
+          steps: (adm.steps && Array.isArray(adm.steps) && adm.steps.length > 0) ? adm.steps : (adm.instructions || '').split(/\.|\n/).map(s=>s.trim()).filter(Boolean),
+          base_servings: 2
+        };
+        navigate('recipe-detail');
+      } else {
+        const rec = state.recipes.find(r => r.id === id);
+        if (rec) { state.selectedRecipe = rec; navigate('recipe-detail'); }
+      }
+    }
+  });
+  on(qs('#authClose'), 'click', hideAuth);
+  on(qs('#authLogin'), 'click', login);
+  on(qs('#authRegister'), 'click', registerUser);
+  on(qs('#submitFb'), 'click', submitFeedback);
+  // Search functionality for both home and recipes pages
+  on(qs('#searchBox'), 'input', () => {
+    // Sync search box values
+    const homeSearchValue = qs('#searchBox')?.value || '';
+    const recipesSearchBox = qs('#recipesSearchBox');
+    if (recipesSearchBox) {
+      recipesSearchBox.value = homeSearchValue;
+    }
+    renderRecipes();
+  });
+
+  on(qs('#recipesSearchBox'), 'input', () => {
+    // Sync search box values
+    const recipesSearchValue = qs('#recipesSearchBox')?.value || '';
+    const homeSearchBox = qs('#searchBox');
+    if (homeSearchBox) {
+      homeSearchBox.value = recipesSearchValue;
+    }
+    renderRecipes();
+  });
+
+}
+
+// Data
+async function loadRecipes() {
+  try {
+    const res = await fetch(`${API}/api/recipes`);
+    const data = await res.json();
+    state.recipes = data.map(r => ({ ...r, id: r.id || (r.name||'').toLowerCase().replace(/ /g,'-') }));
+    state.allRecipes = [...state.recipes];
+  } catch (e) { console.error('Failed to load recipes', e); }
+}
+
+async function loadAdminDishes() {
+  try {
+    const res = await fetch(`${API}/api/admin/dishes/public`);
+    const data = await res.json();
+    state.adminDishes = data.map(d => ({ ...d, id: (d.name||'').toLowerCase().replace(/ /g,'-') }));
+    renderAdminDishes();
+    renderHome();
+    renderRecipes();
+  } catch (e) { console.error('Failed to load admin dishes', e); }
+}
+
+function renderAdminDishes() {
+  const container = qs('#adminDishesList');
+  if (!container) return;
+  if (!state.currentUser || state.currentUser.email !== ADMIN_EMAIL) {
+    container.innerHTML = '<div class="muted">Admin access only. Please login as admin.</div>';
+    return;
+  }
+  if (!state.adminDishes || state.adminDishes.length === 0) {
+    container.innerHTML = '<div class="muted">No admin-added dishes yet.</div>';
+    return;
+  }
+
+  container.innerHTML = state.adminDishes.map(d => `
+    <div class="recipe-card admin-recipe" data-admin-dish="${d.id}" data-dish-name="${escapeHtml(d.name)}" style="position:relative">
+      <img src="${getImgSrc(d)}" alt="${escapeHtml(d.name)}"/>
       <div class="recipe-info">
-        <div class="recipe-title">${escapeHtml(r.title || r.name)}</div>
-        <div class="recipe-meta">
-          <span>🕐 ${escapeHtml(r.time || '30')} min</span>
-          <span>🌍 ${escapeHtml(r.cuisine || 'Indian')}</span>
+        <div class="row" style="justify-content:space-between">
+          <div class="recipe-title">${escapeHtml(d.name)}</div>
+          <button class="btn-small voice-btn">🎤 Cook Now</button>
         </div>
+        <div style="margin-top:8px"><button class="btn alt btn-delete" data-name="${escapeHtml(d.name)}">Remove</button></div>
       </div>
     </div>
-  `).join(''); 
-} 
+  `).join('');
 
-function renderRecipes() { 
-  const container = qs('#recipesList'); 
-  if (!container) return; 
-  if (!state.recipes.length) { 
-    container.innerHTML = '<p class="muted">No recipes available</p>'; 
-    return; 
-  } 
-  container.innerHTML = `
-    <div class="grid">
-      ${state.recipes.map(r => `
-        <div class="recipe-card" data-id="${r.id}">
-          <div class="recipe-img" style="background-image:url('${getRecipeImageUrl(r)}')"></div>
+  // attach delete handlers
+  qsa('.btn-delete').forEach(btn => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const name = btn.dataset.name;
+      if (!confirm('Remove recipe "' + name + '"? This will delete from admin list and site.')) return;
+      await adminRemoveDish(name);
+    });
+  });
+
+  attachAdminDishListeners();
+}
+
+async function adminRemoveDish(name) {
+  if (!state.currentUser || state.currentUser.email !== ADMIN_EMAIL) { alert('Admin only'); return; }
+  try {
+    const res = await fetch(`${API}/api/admin/dishes/delete?admin=${encodeURIComponent(state.currentUser.email)}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name })
+    });
+    const data = await res.json();
+    if (!res.ok) { alert(data.error || 'Delete failed'); return; }
+    // refresh lists
+    await loadAdminDishes();
+    await loadRecipes();
+    renderHome();
+    alert('Removed');
+  } catch (e) {
+    console.error('Remove error', e); alert('Remove failed');
+  }
+}
+
+function getImgSrc(r) {
+  if (!r) return `${API}/static/images/default-recipe.jpg`;
+  if (r.img) return r.img.startsWith('/') ? `${API}${r.img}` : `${API}/static/images/${r.img}`;
+  if (r.photo) return r.photo.startsWith('/') ? `${API}${r.photo}` : `${API}/static/uploads/${r.photo}`;
+  return `${API}/static/images/default-recipe.jpg`;
+}
+
+// Render
+function renderHome() {
+  const grid = qs('#featuredGrid');
+  if (!grid) return;
+
+  // Fetch and display top-rated recipes
+  (async () => {
+    try {
+      const res = await fetch(`${API}/api/recipes-by-rating?limit=8`);
+      const topRatedRecipes = await res.json();
+
+      if (topRatedRecipes && topRatedRecipes.length > 0) {
+        grid.innerHTML = topRatedRecipes.map(d => `
+          <div class="recipe-card" data-id="${d.id}" data-admin-dish="${d.id}">
+            <img src="${d.img ? (d.img.startsWith('/') ? API + d.img : API + '/static/uploads/' + d.img) : API + '/static/images/default-recipe.jpg'}" alt="${escapeHtml(d.name)}"/>
+            <div class="recipe-info">
+              <div class="row" style="justify-content:space-between;align-items:center">
+                <div>
+                  <div class="recipe-title">${escapeHtml(d.name)}</div>
+                  <div class="muted" style="font-size:12px;margin-top:4px">⭐ ${d.average_rating || 0} (${d.rating_count || 0} ratings)</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        `).join('');
+      } else {
+        // Fallback to admin dishes if no rated recipes yet
+        const items = state.adminDishes.slice(0, 8);
+        grid.innerHTML = items.map(d => `
+          <div class="recipe-card" data-id="${d.id}" data-admin-dish="${d.id}">
+            <img src="${getImgSrc(d)}" alt="${escapeHtml(d.name)}"/>
+            <div class="recipe-info">
+              <div class="row" style="justify-content:space-between">
+                <div class="recipe-title">${escapeHtml(d.name)}</div>
+              </div>
+            </div>
+          </div>
+        `).join('');
+      }
+    } catch (e) {
+      console.error('Error loading top-rated recipes', e);
+      // Fallback
+      const items = state.adminDishes.slice(0, 8);
+      grid.innerHTML = items.map(d => `
+        <div class="recipe-card" data-id="${d.id}" data-admin-dish="${d.id}">
+          <img src="${getImgSrc(d)}" alt="${escapeHtml(d.name)}"/>
           <div class="recipe-info">
-            <div class="recipe-title">${escapeHtml(r.title || r.name)}</div>
-            <div class="recipe-meta">
-              <span>🕐 ${escapeHtml(r.time || '30')} min</span>
-              <span>🌍 ${escapeHtml(r.cuisine || 'Indian')}</span>
-              <span>⚡ ${escapeHtml(r.difficulty || 'Easy')}</span>
+            <div class="row" style="justify-content:space-between">
+              <div class="recipe-title">${escapeHtml(d.name)}</div>
             </div>
           </div>
         </div>
-      `).join('')}
-    </div>
-  `; 
-} 
-
-// RECIPE DETAIL WITH VOICE MODE
-function renderRecipeDetail(recipe) { 
-  const container = qs('#recipeDetail'); 
-  if (!container) return; 
-  
-  const steps = recipe.steps || []; 
-  const ingredients = recipe.ingredients || []; 
-  
-  container.innerHTML = `
-    <div class="card">
-      <div style="display:flex; gap:20px; align-items:start; flex-wrap:wrap;">
-        <img src="${getRecipeImageUrl(recipe)}" alt="${escapeHtml(recipe.name)}" 
-             style="width:100%; max-width:400px; border-radius:12px; object-fit:cover;">
-        <div style="flex:1; min-width:300px;">
-          <h2 style="margin-top:0; color:var(--accent);">${escapeHtml(recipe.name || recipe.title)}</h2>
-          <div class="recipe-meta" style="gap:16px; font-size:15px; margin-bottom:16px;">
-            <span>🕐 ${escapeHtml(recipe.time || '30')} min</span>
-            <span>🌍 ${escapeHtml(recipe.cuisine || 'Indian')}</span>
-            <span>⚡ ${escapeHtml(recipe.difficulty || 'Easy')}</span>
-          </div>
-          
-          <div style="margin-top:20px;">
-            <button id="startVoiceMode" class="btn primary" style="font-size:16px; padding:14px 24px;">
-              🎙️ Start Voice Mode
-            </button>
-            <p class="muted" style="margin-top:8px; font-size:13px;">
-              Voice commands: "next", "repeat", "back", "stop"
-            </p>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <div class="card">
-      <h3>📝 Ingredients</h3>
-      <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(200px, 1fr)); gap:8px;">
-        ${ingredients.map(ing => `
-          <div style="padding:8px; background:#f8fafc; border-radius:6px; font-size:14px;">
-            ✓ ${escapeHtml(typeof ing === 'string' ? ing : ing.name || ing)}
-          </div>
-        `).join('')}
-      </div>
-    </div>
-
-    <div class="card">
-      <h3>👨‍🍳 Cooking Steps</h3>
-      <div id="voice-status" class="voice-status" style="display:none;">
-        <div class="voice-indicator"></div>
-        <span id="voice-status-text">Voice mode active - Say "next", "repeat", "back", or "stop"</span>
-      </div>
-      <div id="stepsContainer">
-        ${steps.map((step, i) => `
-          <div class="step" data-step="${i}" id="step-${i}">
-            <strong style="color:var(--accent);">Step ${i + 1}:</strong> ${escapeHtml(step)}
-          </div>
-        `).join('')}
-      </div>
-    </div>
-
-    ${recipe.alternatives && recipe.alternatives.length ? `
-      <div class="card">
-        <h3>🔄 Alternative Ingredients</h3>
-        <div style="font-size:14px; line-height:1.8;">
-          ${recipe.alternatives.map(alt => `<div>• ${escapeHtml(alt)}</div>`).join('')}
-        </div>
-      </div>
-    ` : ''}
-  `; 
-  
-  // Bind voice mode button
-  const startBtn = qs('#startVoiceMode');
-  if (startBtn) {
-    on(startBtn, 'click', toggleVoiceMode);
-  }
-} 
-
-// VOICE MODE FUNCTIONALITY
-function initVoiceMode() {
-  // Speech synthesis
-  if ('speechSynthesis' in window) {
-    state.voiceMode.synthesis = window.speechSynthesis;
-  }
-  // Speech recognition
-  if ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window) {
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    state.voiceMode.recognition = new SpeechRecognition();
-    state.voiceMode.recognition.continuous = true;
-    state.voiceMode.recognition.interimResults = false;
-    state.voiceMode.recognition.lang = 'en-US';
-    
-    state.voiceMode.recognition.onresult = handleVoiceCommand;
-    state.voiceMode.recognition.onerror = (event) => {
-      if (event.error === 'no-speech' && state.voiceMode.active) {
-        try { state.voiceMode.recognition.start(); } catch {}
-      }
-    };
-    state.voiceMode.recognition.onend = () => {
-      if (state.voiceMode.active) {
-        try { state.voiceMode.recognition.start(); } catch {}
-      }
-    };
-  }
-}
-
-function toggleVoiceMode() {
-  if (state.voiceMode.active) {
-    stopVoiceMode();
-  } else {
-    startVoiceMode();
-  }
-}
-
-function startVoiceMode() {
-  if (!state.selectedRecipe || !state.selectedRecipe.steps || !state.selectedRecipe.steps.length) {
-    alert('No recipe steps available for voice mode');
-    return;
-  }
-  if (!state.voiceMode.synthesis) {
-    alert('Text-to-speech is not supported in your browser');
-    return;
-  }
-  if (!state.voiceMode.recognition) {
-    alert('Voice recognition is not supported in your browser');
-    return;
-  }
-  state.voiceMode.active = true;
-  state.voiceMode.currentStep = 0;
-
-  const startBtn = qs('#startVoiceMode');
-  if (startBtn) {
-    startBtn.innerHTML = '⏸️ Stop Voice Mode';
-    startBtn.classList.add('active-voice');
-  }
-  const voiceStatus = qs('#voice-status');
-  if (voiceStatus) {
-    voiceStatus.style.display = 'flex';
-  }
-
-  try { state.voiceMode.recognition.start(); } catch {}
-
-  const recipeName = state.selectedRecipe.name || state.selectedRecipe.title;
-  speak(`Starting voice mode for ${recipeName}. I will read the steps. Say next for the next step, repeat to hear again, back for previous step, or stop to exit.`);
-  setTimeout(() => { readCurrentStep(); }, 5000);
-}
-
-function stopVoiceMode() {
-  state.voiceMode.active = false;
-  if (state.voiceMode.synthesis) state.voiceMode.synthesis.cancel();
-  if (state.voiceMode.recognition) {
-    try { state.voiceMode.recognition.stop(); } catch {}
-  }
-  const startBtn = qs('#startVoiceMode');
-  if (startBtn) {
-    startBtn.innerHTML = '🎙️ Start Voice Mode';
-    startBtn.classList.remove('active-voice');
-  }
-  const voiceStatus = qs('#voice-status');
-  if (voiceStatus) voiceStatus.style.display = 'none';
-  qsa('.step').forEach(step => step.classList.remove('active-step'));
-}
-
-function readCurrentStep() {
-  if (!state.voiceMode.active || !state.selectedRecipe) return;
-  const steps = state.selectedRecipe.steps || [];
-  const currentStep = state.voiceMode.currentStep;
-  if (currentStep >= steps.length) {
-    speak('You have completed all the steps. Recipe is done. Say stop to exit voice mode.');
-    return;
-  }
-  qsa('.step').forEach((step, i) => {
-    if (i === currentStep) {
-      step.classList.add('active-step');
-      step.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    } else {
-      step.classList.remove('active-step');
+      `).join('');
     }
+  })();
+}
+
+function matchesSearch(dish, searchQuery) {
+  if (!searchQuery) return true;
+
+  const query = searchQuery.toLowerCase().trim();
+  const dishName = (dish.name || '').toLowerCase();
+  const ingredients = (dish.ingredients || '').toLowerCase();
+  const cuisine = (dish.cuisine || '').toLowerCase();
+
+  // Split query into words for partial matching
+  const queryWords = query.split(/\s+/).filter(w => w.length > 0);
+
+  // Check if all query words match somewhere in the dish
+  return queryWords.every(word => {
+    // Check exact word boundary match in name
+    const nameWords = dishName.split(/\s+/);
+    if (nameWords.some(nameWord => nameWord.startsWith(word))) return true;
+
+    // Check substring match in name
+    if (dishName.includes(word)) return true;
+
+    // Check ingredients
+    if (ingredients.includes(word)) return true;
+
+    // Check cuisine
+    if (cuisine.includes(word)) return true;
+
+    return false;
   });
-  const stepText = steps[currentStep];
-  speak(`Step ${currentStep + 1}. ${stepText}`);
 }
 
-function speak(text) {
-  if (!state.voiceMode.synthesis) return;
-  state.voiceMode.synthesis.cancel();
-  const utterance = new SpeechSynthesisUtterance(text);
-  utterance.rate = state.currentUser?.preferences?.voice_rate || 0.9;
-  utterance.pitch = 1.0;
-  utterance.volume = 1.0;
-  state.voiceMode.synthesis.speak(utterance);
+function renderRecipes() {
+  const grid = qs('#recipesGrid');
+  if (!grid) return;
+  // Get search value from either search box (prefer recipes page search box if it exists and has value)
+  const recipesSearchBox = qs('#recipesSearchBox');
+  const homeSearchBox = qs('#searchBox');
+  const q = (recipesSearchBox?.value || homeSearchBox?.value || '').trim();
+
+  let filtered = state.adminDishes;
+  if (q) {
+    filtered = state.adminDishes.filter(d => matchesSearch(d, q));
+  }
+  grid.innerHTML = filtered.map(d => `
+    <div class="recipe-card" data-id="${d.id}" data-admin-dish="${d.id}">
+      <img src="${getImgSrc(d)}" alt="${escapeHtml(d.name)}"/>
+      <div class="recipe-info">
+        <div class="row" style="justify-content:space-between">
+          <div class="recipe-title">${escapeHtml(d.name)}</div>
+        </div>
+      </div>
+    </div>
+  `).join('');
 }
 
-function handleVoiceCommand(event) {
-  if (!state.voiceMode.active) return;
-  const transcript = event.results[event.results.length - 1][0].transcript.toLowerCase().trim();
+function renderRecipeDetail(r) {
+  const wrap = qs('#recipeDetail');
+  if (!wrap) return;
 
-  const statusText = qs('#voice-status-text');
-  if (statusText) {
-    statusText.textContent = `Heard: "${transcript}"`;
-    setTimeout(() => {
-      if (state.voiceMode.active) {
-        statusText.textContent = 'Voice mode active - Say "next", "repeat", "back", or "stop"';
+  state.appliedSubstitutions = {};
+  state.scaledIngredients = [];
+
+  const ing = (r.ingredients||[]).map(i => `<div class="row ingredient-item" style="justify-content:space-between" data-ingredient="${escapeHtml(i.name)}"><div>${escapeHtml(i.name)}</div><div class="muted">${escapeHtml(i.qty)} ${escapeHtml(i.unit||'')}</div></div>`).join('');
+  const basic = (r.basic_ingredients||[]).map(i => `<div class="row ingredient-item" style="justify-content:space-between" data-ingredient="${escapeHtml(i.name)}"><div>${escapeHtml(i.name)}</div><div class="muted">${escapeHtml(i.qty)} ${escapeHtml(i.unit||'')}</div></div>`).join('');
+  const steps = (r.steps||[]).map((s,i)=>`<div class="step" data-step="${i}"><div class="step-content">Step ${i+1}. ${escapeHtml(s)}</div><button class="btn btn-small done-step" data-step="${i}" aria-label="Done step ${i+1}">Done</button></div>`).join('');
+
+  wrap.innerHTML = `
+    <div class="recipe-hero">
+      <img src="${getImgSrc(r)}" alt="${escapeHtml(r.name)}" class="detail-img"/>
+      <div>
+        <h2 style="margin:0 0 4px">${escapeHtml(r.name)}</h2>
+        <div class="muted">Cuisine: ${escapeHtml(r.cuisine||'')} · Time: ${escapeHtml(r.time||'')}</div>
+
+        <div class="card serving-control" style="margin-top:12px;padding:12px">
+          <div style="margin-bottom:12px">
+            <label for="servings" style="font-weight:600;display:block;margin-bottom:6px">Adjust Servings (1-10)</label>
+            <div class="row" style="gap:8px">
+              <input type="number" id="servings" min="1" max="10" value="${escapeHtml(String(r.base_servings||2))}" style="width:100px;padding:8px">
+              <button class="btn" id="applyServings">Scale Ingredients</button>
+            </div>
+          </div>
+          <div id="scaledIngredients" class="scaled-ingredients-list"></div>
+        </div>
+
+        <h4 style="margin-top:16px">Ingredients</h4>
+        <div class="grid" style="grid-template-columns:1fr">${ing || '<div class="muted">No ingredients</div>'}</div>
+
+        <div id="substitutionsSection" class="card" style="margin-top:16px;padding:12px;display:none">
+          <h4 style="margin-top:0">Ingredient Substitutions</h4>
+          <p class="muted" style="font-size:13px">Don't have an ingredient? Here are great alternatives:</p>
+          <div id="substitutionsList" class="substitutions-list"></div>
+        </div>
+
+        <h4 style="margin-top:16px">Steps</h4>
+        <div id="stepsBox" class="grid" style="grid-template-columns:1fr">${steps || '<div class="muted">No steps</div>'}</div>
+
+        <div class="card" style="margin-top:12px">
+          <div class="row" style="justify-content:space-between">
+            <strong>Voice Mode (local STT/TTS)</strong>
+            <div id="voice-status" class="muted">Idle</div>
+          </div>
+          <div class="row" style="margin-top:8px">
+            <button class="btn" id="startVoice">Start</button>
+            <button class="btn alt" id="stopVoice">Stop</button>
+          </div>
+          <div class="muted" style="margin-top:6px">Say the commands naturally, e.g., "when you're ready, start", "please repeat the previous step", or "how much salt should I add for this serving".</div>
+        </div>
+
+        <div class="card" id="feedbackCard" style="margin-top:12px">
+          <h4 style="margin-top:0">Cooking Feedback (optional)</h4>
+          <div class="muted" style="font-size:13px;margin-bottom:12px">After cooking, rate the dish and share your experience!</div>
+
+          <div style="margin-bottom:12px">
+            <div style="font-weight:600;margin-bottom:8px">Rate this dish ⭐</div>
+            <div class="row" style="gap:6px" id="ratingStars">
+              <button class="btn-star" data-rating="1" style="font-size:24px;background:none;border:none;cursor:pointer;padding:4px">☆</button>
+              <button class="btn-star" data-rating="2" style="font-size:24px;background:none;border:none;cursor:pointer;padding:4px">☆</button>
+              <button class="btn-star" data-rating="3" style="font-size:24px;background:none;border:none;cursor:pointer;padding:4px">☆</button>
+              <button class="btn-star" data-rating="4" style="font-size:24px;background:none;border:none;cursor:pointer;padding:4px">☆</button>
+              <button class="btn-star" data-rating="5" style="font-size:24px;background:none;border:none;cursor:pointer;padding:4px">☆</button>
+            </div>
+            <div id="ratingText" class="muted" style="font-size:12px;margin-top:6px">Click to rate</div>
+          </div>
+
+          <div class="row" style="gap:8px;margin-bottom:10px">
+            <div>
+              <div style="font-weight:600;margin-bottom:6px">Salt</div>
+              <div class="row" style="gap:6px">
+                <button class="btn-small" data-feedback-salt="-1">Too little</button>
+                <button class="btn-small" data-feedback-salt="0">Perfect</button>
+                <button class="btn-small" data-feedback-salt="1">Too much</button>
+              </div>
+            </div>
+            <div>
+              <div style="font-weight:600;margin-bottom:6px">Spice</div>
+              <div class="row" style="gap:6px">
+                <button class="btn-small" data-feedback-spice="-1">Too mild</button>
+                <button class="btn-small" data-feedback-spice="0">Perfect</button>
+                <button class="btn-small" data-feedback-spice="1">Too spicy</button>
+              </div>
+            </div>
+          </div>
+
+          <div style="margin-top:10px" class="row">
+            <textarea id="feedbackNotes" placeholder="Optional notes (taste, substitutions used)" style="flex:1;padding:8px;border-radius:8px;border:1px solid #e2e8f0"></textarea>
+            <button class="btn" id="submitFeedback">Submit</button>
+          </div>
+          <div id="feedbackMsg" class="muted" style="margin-top:8px;display:none"></div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  loadSubstitutions(r);
+
+  on(qs('#applyServings'), 'click', async () => {
+    const n = parseInt(qs('#servings').value || '2', 10);
+    await applyServingsValue(n);
+  });
+
+  on(qs('#startVoice'), 'click', startVoiceMode);
+  on(qs('#stopVoice'), 'click', stopVoiceMode);
+
+  // Attach Done button handlers for each step (fallback when voice doesn't work)
+  qsa('.done-step').forEach(btn => btn.addEventListener('click', async (e) => {
+    try {
+      const stepIndex = parseInt(btn.dataset.step || '0', 10);
+      // If voice mode is active and in waiting state, clear waiting and advance; otherwise, just advance visually
+      const recipeIdLocal = state.selectedRecipe?.id || '';
+      // ensure ctx and selectedRecipe exist
+      if (!state.voiceMode.ctx) state.voiceMode.ctx = { phase: 'cooking', current_step: 0 };
+      // set current step to clicked step if mismatch
+      state.voiceMode.ctx.current_step = stepIndex;
+
+      // call shared advance logic
+      if (typeof advanceStepLocal === 'function') {
+        await advanceStepLocal(recipeIdLocal);
+      } else {
+        // fallback: fire backend next and update UI
+        fetch(`${API}/api/coach`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ recipeId: recipeIdLocal, command: 'next', user: state.currentUser?.email || '' }) }).catch(()=>{});
       }
-    }, 2000);
-  }
+    } catch (err) { console.error('Done button error', err); }
+  }));
 
-  const steps = state.selectedRecipe?.steps || [];
-  if (transcript.includes('next') || transcript.includes('continue')) {
-    if (state.voiceMode.currentStep < steps.length - 1) {
-      state.voiceMode.currentStep++;
-      readCurrentStep();
-    } else {
-      speak('This is the last step. Say stop to exit voice mode.');
-    }
-  } else if (transcript.includes('repeat') || transcript.includes('again')) {
-    readCurrentStep();
-  } else if (transcript.includes('back') || transcript.includes('previous')) {
-    if (state.voiceMode.currentStep > 0) {
-      state.voiceMode.currentStep--;
-      readCurrentStep();
-    } else {
-      speak('This is the first step.');
-    }
-  } else if (transcript.includes('stop') || transcript.includes('exit') || transcript.includes('quit')) {
-    speak('Stopping voice mode.');
-    setTimeout(() => stopVoiceMode(), 1500);
-  } else if (transcript.includes('help')) {
-    speak('Say next for next step, repeat to hear again, back for previous step, or stop to exit.');
+  // Attach Feedback card handlers (if present)
+  const fbCard = qs('#feedbackCard');
+  if (fbCard) {
+    let saltVal = 0, spiceVal = 0, ratingVal = 0;
+
+    // Star rating handler
+    fbCard.querySelectorAll('[data-rating]').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        ratingVal = parseInt(e.currentTarget.dataset.rating || '0', 10);
+        fbCard.querySelectorAll('[data-rating]').forEach((b, idx) => {
+          b.textContent = (idx < ratingVal) ? '★' : '☆';
+        });
+        const ratingText = qs('#ratingText');
+        if (ratingText) {
+          ratingText.textContent = `${ratingVal} star${ratingVal !== 1 ? 's' : ''} - ${['', 'Poor', 'Fair', 'Good', 'Very Good', 'Excellent'][ratingVal]}`;
+        }
+      });
+    });
+
+    fbCard.querySelectorAll('[data-feedback-salt]').forEach(b => b.addEventListener('click', (e)=>{
+      saltVal = parseInt(e.currentTarget.dataset.feedbackSalt || '0',10);
+      fbCard.querySelectorAll('[data-feedback-salt]').forEach(x=>x.classList.remove('selected'));
+      e.currentTarget.classList.add('selected');
+    }));
+    fbCard.querySelectorAll('[data-feedback-spice]').forEach(b => b.addEventListener('click', (e)=>{
+      spiceVal = parseInt(e.currentTarget.dataset.feedbackSpice || '0',10);
+      fbCard.querySelectorAll('[data-feedback-spice]').forEach(x=>x.classList.remove('selected'));
+      e.currentTarget.classList.add('selected');
+    }));
+    on(qs('#submitFeedback'), 'click', async () => {
+      try {
+        if (!state.currentUser || !state.currentUser.email) { alert('Please login to submit feedback'); return; }
+        const notes = qs('#feedbackNotes').value || '';
+        const recipeIdLocal = state.selectedRecipe?.id || '';
+        const res = await fetch(`${API}/api/cooking-feedback/${recipeIdLocal}?user=${encodeURIComponent(state.currentUser.email)}`, {
+          method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ salt: saltVal, spice: spiceVal, notes, rating: ratingVal, servings: state.voiceMode.ctx?.servings || getCurrentServings() })
+        });
+        const data = await res.json();
+        qs('#feedbackMsg').style.display='block';
+        qs('#feedbackMsg').textContent = data.message || (data.success ? 'Feedback recorded - Thank you!' : 'Failed');
+        // Reset form
+        if (data.success) {
+          ratingVal = 0;
+          saltVal = 0;
+          spiceVal = 0;
+          fbCard.querySelectorAll('[data-rating]').forEach(b => b.textContent = '☆');
+          fbCard.querySelectorAll('[data-feedback-salt], [data-feedback-spice]').forEach(x => x.classList.remove('selected'));
+          qs('#feedbackNotes').value = '';
+          qs('#ratingText').textContent = 'Click to rate';
+        }
+      } catch (e) { console.error('Submit feedback error', e); qs('#feedbackMsg').style.display='block'; qs('#feedbackMsg').textContent = 'Failed to submit feedback'; }
+    });
   }
 }
 
-// PANTRY 
-async function renderPantry() { 
-  const list = qs('#pantryList'); 
-  if (!list) return; 
-  if (!state.currentUser) { 
-    list.innerHTML = '<p class="muted">Please log in to manage your pantry</p>'; 
-    return; 
-  } 
-  try { 
-    const res = await fetch(`${API}/api/pantry?user=${encodeURIComponent(state.currentUser.email)}`); 
-    const items = await res.json(); 
-    if (!items || !items.length) { 
-      list.innerHTML = '<p class="muted">Your pantry is empty. Add items above.</p>'; 
-      return; 
-    } 
-    list.innerHTML = items.map(item => `
-      <div class="pantry-item">
-        <strong>${escapeHtml(item.name)}</strong>
-        <span class="muted">Expires in ${item.days_left || item.expiry} days</span>
-        <button class="pantry-delete" data-id="${item._id}">Delete</button>
-      </div>
-    `).join(''); 
-  } catch (err) { 
-    list.innerHTML = '<p class="muted">Failed to load pantry items</p>'; 
-  } 
-} 
+async function loadSubstitutions(recipe) {
+  try {
+    const res = await fetch(`${API}/api/recipes/${recipe.id || to_recipe_id(recipe.name)}/substitutions`, {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({})
+    });
+    const data = await res.json();
+    if (!res.ok) return;
 
-async function addPantryItem(name, expiry) { 
-  try { 
-    const res = await fetch(`${API}/api/pantry?user=${encodeURIComponent(state.currentUser.email)}`, { 
-      method: 'POST', 
-      headers: { 'Content-Type': 'application/json' }, 
-      body: JSON.stringify({ name, expiry: parseInt(expiry, 10) }) 
-    }); 
-    if (!res.ok) throw new Error('Failed to add item'); 
-    renderPantry(); 
-  } catch (err) { 
-    alert('Failed to add pantry item'); 
-  } 
-} 
+    state.recipeSubstitutions = data.substitutions || {};
+    renderSubstitutions();
+  } catch (e) {
+    console.error('Error loading substitutions:', e);
+  }
+}
 
-async function deletePantryItem(id) { 
-  if (!confirm('Remove this item from your pantry?')) return; 
-  try { 
-    const res = await fetch(`${API}/api/pantry/${id}?user=${encodeURIComponent(state.currentUser.email)}`, { 
-      method: 'DELETE' 
-    }); 
-    if (!res.ok) throw new Error('Failed to delete'); 
-    renderPantry(); 
-  } catch (err) { 
-    alert('Failed to delete pantry item'); 
-  } 
-} 
+function renderSubstitutions() {
+  const subsSection = qs('#substitutionsSection');
+  const subsList = qs('#substitutionsList');
 
-// PROFILE 
-function renderProfile() { 
-  const profileInfo = qs('#profileInfo'); 
-  if (!profileInfo) return; 
-  if (!state.currentUser) { 
-    profileInfo.innerHTML = '<p class="muted">Please log in to view your profile</p>'; 
-    return; 
-  } 
-  profileInfo.innerHTML = `
-    <div style="padding:16px; background:#f8fafc; border-radius:8px; margin-bottom:16px;">
-      <div style="font-size:18px; font-weight:600; color:var(--accent); margin-bottom:8px;">
-        ${escapeHtml(state.currentUser.name || 'User')}
-      </div>
-      <div style="color:var(--muted); margin-bottom:4px;">
-        📧 ${escapeHtml(state.currentUser.email)}
-      </div>
-      <div style="color:var(--muted); font-size:13px;">
-        Member since ${state.currentUser.created_at ? new Date(state.currentUser.created_at).toLocaleDateString() : 'N/A'}
-      </div>
-    </div>
-    <button id="logoutBtn" class="logout-btn">Logout</button>
-  `; 
-  setupLogoutBinding(); 
-} 
+  if (!subsList || Object.keys(state.recipeSubstitutions).length === 0) {
+    if (subsSection) subsSection.style.display = 'none';
+    return;
+  }
 
-// FEEDBACK 
-function renderFeedback() { 
-  // placeholder
-} 
-
-// ADMIN 
-function renderAdmin() { 
-  const adminStats = qs('#adminStats'); 
-  if (!adminStats) return; 
-  if (!state.currentUser || !state.currentUser.isAdmin) { 
-    adminStats.innerHTML = '<p class="muted">Access denied - Admin only</p>'; 
-    return; 
-  } 
-  adminStats.innerHTML = `
-    <div class="row" style="gap:16px; flex-wrap:wrap;">
-      <div class="card" style="flex:1; min-width:200px;">
-        <h4>📚 Total Recipes</h4>
-        <div style="font-size:32px; font-weight:700; color:var(--accent);">
-          ${state.recipes.length}
+  let subsHtml = '';
+  for (const [ingredient, alternatives] of Object.entries(state.recipeSubstitutions)) {
+    subsHtml += `
+      <div class="substitution-group" style="margin-bottom:12px;padding:10px;background:#f8fafc;border-radius:8px">
+        <div style="font-weight:600;color:var(--accent);margin-bottom:6px">${escapeHtml(ingredient)}</div>
+        <div class="row" style="gap:6px;flex-wrap:wrap">
+    `;
+    for (const alt of alternatives) {
+      const isSelected = state.appliedSubstitutions[ingredient] === alt;
+      subsHtml += `
+        <button class="btn-sub ${isSelected ? 'selected' : ''}" data-ingredient="${escapeHtml(ingredient)}" data-substitute="${escapeHtml(alt)}">
+          ${escapeHtml(alt)}
+        </button>
+      `;
+    }
+    subsHtml += `
         </div>
       </div>
-      <div class="card" style="flex:1; min-width:200px;">
-        <h4>👥 Active Users</h4>
-        <div style="font-size:32px; font-weight:700; color:var(--accent);">
-          ${state.currentUser ? '1' : '0'}
-        </div>
+    `;
+  }
+
+  subsList.innerHTML = subsHtml;
+  if (subsSection) subsSection.style.display = 'block';
+
+  qsa('.btn-sub').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const ingredient = btn.dataset.ingredient;
+      const substitute = btn.dataset.substitute;
+      state.appliedSubstitutions[ingredient] = substitute;
+      renderSubstitutions();
+      updateRecipeStepsWithSubstitutions();
+    });
+  });
+}
+
+function updateRecipeStepsWithSubstitutions() {
+  const stepsBox = qs('#stepsBox');
+  if (!stepsBox || !state.selectedRecipe) return;
+
+  let steps = (state.selectedRecipe.steps || []);
+  let updatedSteps = steps.map(step => {
+    let updatedStep = step;
+    for (const [original, substitute] of Object.entries(state.appliedSubstitutions)) {
+      const regex = new RegExp(`\\b${original}\\b`, 'gi');
+      updatedStep = updatedStep.replace(regex, substitute);
+    }
+    return updatedStep;
+  });
+
+  const stepsHtml = updatedSteps.map((s, i) => `<div class="step" data-step="${i}">Step ${i+1}. ${escapeHtml(s)}</div>`).join('');
+  stepsBox.innerHTML = stepsHtml || '<div class="muted">No steps</div>';
+}
+
+// Auth helpers
+function updateGreetingBanner() {
+  const banner = qs('#greetingBanner');
+  const greetingText = qs('#greetingText');
+  if (!banner) return;
+
+  if (state.currentUser && state.currentUserName) {
+    greetingText.textContent = `Good to see you, ${escapeHtml(state.currentUserName)}!`;
+    banner.classList.remove('hidden');
+  } else {
+    banner.classList.add('hidden');
+  }
+}
+
+function setupAuthUI() {
+  // Toggle between login and register mode
+  const nameField = qs('#authNameGroup');
+  const registerBtn = qs('#authRegister');
+  const loginBtn = qs('#authLogin');
+  let isRegisterMode = false;
+
+  if (registerBtn) {
+    registerBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      isRegisterMode = !isRegisterMode;
+      if (nameField) {
+        nameField.style.display = isRegisterMode ? 'block' : 'none';
+      }
+      registerBtn.textContent = isRegisterMode ? 'Back to Login' : 'Register';
+      loginBtn.textContent = isRegisterMode ? 'Create Account' : 'Login';
+      if (isRegisterMode) {
+        qs('#authName').focus();
+      }
+    });
+  }
+}
+
+// Auth/Pantry/Feedback minimal
+async function login() {
+  const email = qs('#authEmail')?.value?.trim();
+  const pass = qs('#authPass')?.value?.trim();
+  const name = qs('#authName')?.value?.trim() || email.split('@')[0];
+  const err = qs('#authErr');
+  const nameField = qs('#authNameGroup');
+  const isRegisterMode = nameField && nameField.style.display !== 'none';
+
+  if (!email || !pass) { if (err) { err.textContent = 'Enter email and password'; err.classList.remove('hidden'); } return; }
+
+  if (isRegisterMode && !name) { if (err) { err.textContent = 'Please enter your name'; err.classList.remove('hidden'); } return; }
+
+  const endpoint = isRegisterMode ? '/api/auth/register' : '/api/auth/login';
+  const body = isRegisterMode ? { email, pass, name } : { email, pass };
+
+  const res = await fetch(`${API}${endpoint}`, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
+  const data = await res.json();
+
+  if (!res.ok || !data.success) {
+    if (err) { err.textContent = data.error || (isRegisterMode ? 'Registration failed' : 'Login failed'); err.classList.remove('hidden'); }
+    return;
+  }
+
+  if (isRegisterMode) {
+    if (err) { err.textContent = 'Account created! Logging you in...'; err.classList.remove('hidden'); }
+    // Auto-login after registration
+    setTimeout(() => {
+      qs('#authName').value = '';
+      qs('#authEmail').value = '';
+      qs('#authPass').value = '';
+      const nameField = qs('#authNameGroup');
+      if (nameField) nameField.style.display = 'none';
+      qs('#authRegister').textContent = 'Register';
+      qs('#authLogin').textContent = 'Login';
+    }, 1500);
+    return;
+  }
+
+  // persist token + user + name
+  try {
+    localStorage.setItem('token', data.token);
+    localStorage.setItem('user', JSON.stringify(data.user));
+    localStorage.setItem('userName', name);
+  } catch(e){}
+
+  state.currentUser = { email: data.user.email, isAdmin: data.user.isAdmin || false };
+  state.currentUserName = name;
+
+  if (typeof pantryManager !== 'undefined') { pantryManager.initialize(); }
+  hideAuth(); updateAdminUI(); updateGreetingBanner(); renderProfile();
+}
+
+async function registerUser() {
+  // This function is now handled by the login function with mode toggle
+}
+
+async function logout() {
+  const token = localStorage.getItem('token');
+  try {
+    await fetch(`${API}/api/auth/logout`, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ token }) });
+  } catch(e){}
+  localStorage.removeItem('token'); localStorage.removeItem('user'); localStorage.removeItem('userName');
+  state.currentUser = null;
+  state.currentUserName = null;
+  if (typeof pantryManager !== 'undefined') { pantryManager.initialize(); }
+  updateAdminUI(); updateGreetingBanner(); renderProfile(); alert('Logged out');
+}
+
+async function restoreAuth() {
+  const token = localStorage.getItem('token');
+  const userName = localStorage.getItem('userName');
+  if (!token) return;
+  try {
+    const res = await fetch(`${API}/api/auth/me`, { headers: { 'Authorization': 'Bearer ' + token } });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      state.currentUser = { email: data.user.email, isAdmin: data.user.isAdmin || false };
+      state.currentUserName = userName || data.user.email.split('@')[0];
+      if (typeof pantryManager !== 'undefined') { pantryManager.initialize(); }
+      updateAdminUI(); updateGreetingBanner(); renderProfile();
+    } else {
+      localStorage.removeItem('token'); localStorage.removeItem('user'); localStorage.removeItem('userName');
+    }
+  } catch(e) { localStorage.removeItem('token'); localStorage.removeItem('user'); localStorage.removeItem('userName'); }
+}
+async function submitFeedback() {
+  const text = qs('#fbText')?.value?.trim();
+  if (!text) return alert('Enter feedback');
+  await fetch(`${API}/api/feedback`, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ text, user: state.currentUser?.email || 'guest' }) });
+  alert('Thanks!'); qs('#fbText').value='';
+}
+
+async function loadFeedbackPage() {
+  // Populate recipe dropdown
+  const select = qs('#feedbackRecipeSelect');
+  if (!select) return;
+
+  try {
+    // Get all recipes (both admin and base)
+    const allRecipes = [...(state.adminDishes || []), ...(state.recipes || [])];
+
+    select.innerHTML = '<option value="">-- Choose a recipe --</option>' +
+      allRecipes.map(r => `<option value="${r.id}">${escapeHtml(r.name)}</option>`).join('');
+
+    // Handle selection
+    select.addEventListener('change', async (e) => {
+      const recipeId = e.target.value;
+      if (!recipeId) {
+        qs('#feedbackDetailsView').style.display = 'none';
+        return;
+      }
+
+      const recipe = allRecipes.find(r => r.id === recipeId);
+      if (!recipe) return;
+
+      qs('#selectedRecipeName').textContent = recipe.name;
+      qs('#feedbackDetailsView').style.display = 'block';
+
+      try {
+        const ratingsRes = await fetch(`${API}/api/recipes/${recipeId}/ratings`);
+        const ratingsData = await ratingsRes.json();
+        const avgRes = await fetch(`${API}/api/recipes/${recipeId}/avg-rating`);
+        const avgData = await avgRes.json();
+
+        // Display summary
+        const summary = qs('#recipeRatingSummary');
+        if (avgData.average > 0) {
+          summary.innerHTML = `⭐ Average Rating: <strong>${avgData.average}</strong>/5 · <strong>${avgData.count}</strong> user${avgData.count !== 1 ? 's' : ''} rated`;
+        } else {
+          summary.textContent = 'No ratings yet';
+        }
+
+        // Display feedback list
+        const feedbacksList = qs('#feedbacksList');
+        if (!ratingsData.ratings || ratingsData.ratings.length === 0) {
+          feedbacksList.innerHTML = '<div class="muted">No feedback yet. Be the first to rate and review!</div>';
+          return;
+        }
+
+        feedbacksList.innerHTML = ratingsData.ratings.map(rating => `
+          <div style="border:1px solid #e2e8f0;border-radius:8px;padding:12px;margin-bottom:12px">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+              <div>
+                <strong style="color:#240b03">${'★'.repeat(rating.rating)}${'☆'.repeat(5-rating.rating)}</strong>
+                <span class="muted" style="font-size:12px;margin-left:8px">${new Date(rating.created_at).toLocaleDateString()}</span>
+              </div>
+              <span class="muted" style="font-size:12px">${rating.user.split('@')[0]}</span>
+            </div>
+            ${rating.notes ? `<div style="color:#1f2937;font-size:13px;line-height:1.5">"${escapeHtml(rating.notes)}"</div>` : '<div class="muted" style="font-size:13px">(No comment)</div>'}
+          </div>
+        `).join('');
+      } catch (e) {
+        console.error('Error loading ratings', e);
+        qs('#feedbacksList').innerHTML = '<div class="muted">Error loading feedback</div>';
+      }
+    });
+  } catch (e) {
+    console.error('Error loading feedback page', e);
+  }
+}
+
+// Admin Dish Voice Mode
+async function startAdminDishVoiceMode(dishName) {
+  const dish = state.adminDishes.find(d => d.name === dishName);
+  if (!dish) { alert('Dish not found'); return; }
+
+  if (!state.currentUser) {
+    alert('Please login to use voice mode');
+    showAuth();
+    return;
+  }
+
+  state.voiceMode.active = true;
+  state.voiceMode.ctx = { phase: 'start', servings: null, ingredient_status: {}, current_step: 0, dishName: dishName };
+  setVoiceStatus('Listening...');
+
+  const recipeId = dishName.toLowerCase().replace(/ /g, '-');
+  state.voiceMode.currentRecipeId = recipeId;
+
+  // Build a selectedRecipe object so ingredients/steps are available for readouts
+  let adm = state.adminDishes.find(d => d.id === recipeId || d.name === dishName);
+  if (adm) {
+    let ing_objs = [];
+    if (adm.ingredients_parsed && Array.isArray(adm.ingredients_parsed)) {
+      ing_objs = adm.ingredients_parsed;
+    } else if (Array.isArray(adm.ingredients)) {
+      ing_objs = adm.ingredients;
+    } else if (adm.ingredients && typeof adm.ingredients === 'string') {
+      ing_objs = adm.ingredients.split(',').map(i => parseIngredient(i.trim()));
+    }
+
+    state.selectedRecipe = {
+      id: adm.id,
+      name: adm.name,
+      cuisine: adm.cuisine || 'Indian',
+      time: adm.time || '',
+      img: adm.photo || adm.img || '',
+      ingredients: ing_objs,
+      basic_ingredients: [],
+      steps: (adm.steps && Array.isArray(adm.steps) && adm.steps.length > 0) ? adm.steps : (adm.instructions || '').split(/\.|\n/).map(s=>s.trim()).filter(Boolean),
+      base_servings: 2
+    };
+  }
+
+  // Send initial 'start' turn to backend to begin coaching flow
+  try {
+    const initRes = await fetch(`${API}/api/voice/chat`, {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ recipeId, turn: 'start', context: state.voiceMode.ctx || {}, user: state.currentUser?.email || '' })
+    });
+    const initData = await initRes.json();
+    updateVoiceCtx(initData.context || {});
+    if (initData.reply) {
+      let reply = initData.reply || '';
+      if (state.voiceMode.ctx?.phase === 'cooking' && isMultiStep(reply)) reply = extractFirstStep(reply);
+      await speakText(reply);
+    }
+  } catch (e) {
+    console.error('init chat error', e);
+  }
+
+  await captureAndSendTurn(recipeId);
+}
+
+// Voice
+async function startVoiceMode() {
+  if (!state.currentUser) { alert('Please login to use voice mode'); showAuth(); return; }
+  if (!state.selectedRecipe && state.recipes.length) {
+    state.selectedRecipe = state.recipes[0];
+    renderRecipeDetail(state.selectedRecipe);
+  }
+  if (!state.selectedRecipe) return;
+
+  state.voiceMode.active = true;
+  state.voiceMode.ctx = { phase: 'start', servings: null, ingredient_status: {}, current_step: 0 };
+  setVoiceStatus('Listening...');
+
+  const recipeId = state.selectedRecipe?.id || '';
+  state.voiceMode.currentRecipeId = recipeId;
+
+  // Send initial 'start' turn to backend to begin coaching flow
+  try {
+    const initRes = await fetch(`${API}/api/voice/chat`, {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ recipeId, turn: 'start', context: state.voiceMode.ctx || {}, user: state.currentUser?.email || '' })
+    });
+    const initData = await initRes.json();
+    updateVoiceCtx(initData.context || {});
+    if (initData.reply) {
+      let reply = initData.reply || '';
+      if (state.voiceMode.ctx?.phase === 'cooking' && isMultiStep(reply)) reply = extractFirstStep(reply);
+      await speakText(reply);
+    }
+  } catch (e) {
+    console.error('init chat error', e);
+  }
+
+  if (supportsWebSpeech()) {
+    startCommandRecognition();
+  } else {
+    await captureAndSendTurn();
+  }
+}
+function stopVoiceMode() {
+  // Deactivate voice mode and stop recognizer/recorders
+  state.voiceMode.active = false; setVoiceStatus('Stopped');
+  try { stopCommandRecognition(); } catch(e){}
+  if (state.voiceMode.mediaRecorder && state.voiceMode.mediaRecorder.state !== 'inactive') {
+    try { state.voiceMode.mediaRecorder.stop(); } catch (e) { console.error('Failed to stop mediaRecorder', e); }
+  }
+
+  // If TTS audio is playing, pause it and trigger its error handler to ensure speakText resolves
+  try {
+    const a = state.voiceMode.currentAudio;
+    if (a) {
+      try { a.pause(); } catch(e){}
+      try { a.dispatchEvent(new Event('error')); } catch(e){}
+      try { URL.revokeObjectURL(a.src); } catch(e){}
+      state.voiceMode.currentAudio = null;
+    }
+  } catch (e) { console.error('Error stopping TTS audio', e); }
+
+  // Clear waiting flags so voice handler stops prompting
+  state.voiceMode.waitingForConfirmation = false;
+  state.voiceMode.waitingForCookingConfirmation = false;
+  state.waitingForStepsReadout = false;
+  state.voiceMode.recognitionActive = false;
+  setVoiceStatus('Idle');
+}
+function setVoiceStatus(t){ const el=qs('#voice-status'); if (el) el.textContent=t; }
+
+function supportsWebSpeech() {
+  return ('webkitSpeechRecognition' in window) || ('SpeechRecognition' in window);
+}
+
+function getCurrentServings() {
+  const input = qs('#servings');
+  const v = parseInt(input?.value || '0', 10);
+  if (!isNaN(v) && v >= 1 && v <= 10) return v;
+  return state.voiceMode?.ctx?.servings || state.selectedRecipe?.base_servings || 2;
+}
+
+// update voiceMode.ctx safely, avoiding regressions from cooking -> servings
+function updateVoiceCtx(newCtx) {
+  if (!newCtx || typeof newCtx !== 'object') return;
+  if (!state.voiceMode.ctx) state.voiceMode.ctx = {};
+  const prev = state.voiceMode.ctx || {};
+  const incoming = Object.assign({}, newCtx);
+  // Prevent regressing phase once cooking started
+  const phaseOrder = { start: 0, servings: 1, ingredients_check: 2, cooking: 3, feedback: 4 };
+  if (prev.phase && incoming.phase) {
+    try {
+      if ((phaseOrder[prev.phase] || 0) > (phaseOrder[incoming.phase] || 0)) {
+        // keep previous (higher) phase
+        incoming.phase = prev.phase;
+      }
+    } catch (e) {}
+  }
+  state.voiceMode.ctx = Object.assign({}, prev, incoming);
+}
+
+// Global helper to scale and render ingredients; used by voice and UI
+async function applyServingsValue(n) {
+  if (!state.selectedRecipe) return;
+  if (isNaN(n) || n < 1 || n > 10) { alert('Enter 1–10'); return; }
+  qs('#servings').value = String(n);
+  try {
+    const res = await fetch(`${API}/api/recipes/${state.selectedRecipe.id}/scale`, {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ servings: n })
+    });
+    const data = await (async ()=>{ try { return await res.json(); } catch(e){ return { error: 'Invalid server response' }; } })();
+    if (!res.ok) { alert(data.error || 'Failed to scale'); return; }
+
+    state.scaledIngredients = [...(data.ingredients||[]), ...(data.basic_ingredients||[])];
+
+    const items = (data.ingredients||[]).map((ing, idx)=>`<div class="scaled-ingredient-card" data-idx="${idx}" data-type="ingredient"><div class="ingredient-quantity"><input type="text" class="ingredient-qty-input" value="${escapeHtml(String(ing.qty))}" placeholder="qty"/> <input type="text" class="ingredient-unit-input" value="${escapeHtml(ing.unit||'')}" placeholder="unit" style="width:70px"/></div><div class="ingredient-name"><strong>${escapeHtml(ing.name)}</strong></div></div>`).join('');
+   const basics = (data.basic_ingredients||[]).map((ing, idx)=>`<div class="scaled-ingredient-card" data-idx="${idx + (data.ingredients||[]).length}" data-type="basic"><div class="ingredient-quantity"><input type="text" class="ingredient-qty-input" value="${escapeHtml(String(ing.qty))}" placeholder="qty"/> <input type="text" class="ingredient-unit-input" value="${escapeHtml(ing.unit||'')}" placeholder="unit" style="width:70px"/></div><div class="ingredient-name"><strong>${escapeHtml(ing.name)}</strong></div></div>`).join('');
+    const hr = data.ingredient_quantities||{};
+    const hrText = Object.keys(hr).length ? `<div class="muted" style="margin-top:6px;font-size:12px">Approx: ${escapeHtml(Object.entries(hr).map(([k,v])=>`${k}: ${v}`).join(' ; '))}</div>` : '';
+    const scaledHtml = `<div style="margin-top:8px"><h5 style="margin:0 0 8px">For ${data.servings} servings:</h5><div class="scaled-ingredients-grid">${items}${basics}</div>${hrText}<div style="margin-top:12px;display:flex;gap:8px"><button class="btn" id="readIngredientsBtn">Read Ingredients</button><button class="btn alt" id="readyToCookBtn">Ready to Cook?</button></div></div>`;
+    qs('#scaledIngredients').innerHTML = scaledHtml;
+    if (!state.voiceMode.ctx) state.voiceMode.ctx = {};
+    state.voiceMode.ctx.servings = data.servings;
+
+    // Attach button listeners
+    on(qs('#readIngredientsBtn'), 'click', () => readScaledIngredients(data.servings));
+    on(qs('#readyToCookBtn'), 'click', confirmAndStartCooking);
+
+    // Attach ingredient edit listeners
+    qsa('.ingredient-qty-input, .ingredient-unit-input').forEach(input => {
+      input.addEventListener('change', () => {
+        state.ingredientsManuallyEdited = true;
+      });
+    });
+
+    // Automatically read ingredients when scaled via voice
+    if (state.voiceMode.active) {
+      await readScaledIngredients(data.servings);
+    }
+
+    // scroll into view so user sees it
+    const el = qs('#scaledIngredients'); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  } catch (e) { console.error('Scale fetch error', e); alert('Failed to scale ingredients'); }
+}
+
+// Read scaled ingredients aloud
+async function readScaledIngredients(servings) {
+  try {
+    const items = [];
+    qsa('.scaled-ingredient-card').forEach(card => {
+      const name = card.querySelector('strong')?.textContent || '';
+      const qtyInput = card.querySelector('.ingredient-qty-input');
+      const unitInput = card.querySelector('.ingredient-unit-input');
+      const qty = qtyInput?.value || '';
+      const unit = unitInput?.value || '';
+      if (qty || unit) {
+        items.push(`${qty} ${unit} ${name}`.trim());
+      } else {
+        items.push(name);
+      }
+    });
+
+    const ingredientsList = items.join(', ');
+    const text = `For ${servings} servings, you need: ${ingredientsList}`;
+    await speakText(text);
+
+    // Load and show substitution UI
+    if (state.selectedRecipe) {
+      await loadSubstitutions(state.selectedRecipe);
+
+    }
+
+    // Ask if ready to proceed
+    await speakText("You can adjust any quantities if needed. When ready, say or click 'ready to cook' to begin.");
+    // Mark state so voice handler accepts the next 'start/ready' response
+    state.waitingForStepsReadout = true;
+    setVoiceStatus('Waiting to start...');
+  } catch (e) {
+    console.error('Read ingredients error', e);
+  }
+}
+
+// Confirm and start cooking
+async function confirmAndStartCooking() {
+  if (!state.selectedRecipe) return;
+
+  // Collect manually edited ingredients
+  const updatedIngredients = [];
+  qsa('.scaled-ingredient-card').forEach((card, idx) => {
+    const name = card.querySelector('strong')?.textContent || '';
+    const qtyInput = card.querySelector('.ingredient-qty-input');
+    const unitInput = card.querySelector('.ingredient-unit-input');
+    updatedIngredients.push({
+      idx,
+      name,
+      qty: qtyInput?.value || '',
+      unit: unitInput?.value || ''
+    });
+  });
+
+  const servings = parseInt(qs('#servings')?.value || '2', 10);
+
+  // If manually edited, ask for confirmation via voice
+  if (state.ingredientsManuallyEdited && state.voiceMode.active) {
+    await speakText("I've updated the ingredients. Are you ready to start cooking? Say yes to confirm.");
+    state.voiceMode.waitingForCookingConfirmation = true;
+    return;
+  }
+
+  // Start step-by-step cooking immediately with substitutions applied
+  await startCooking(servings, updatedIngredients);
+}
+
+
+
+// Start cooking from step 1 - Step-by-step reading begins here
+async function startCooking(servings, updatedIngredients) {
+  if (!state.selectedRecipe) return;
+
+  const recipeId = state.selectedRecipe.id || '';
+
+  // Move to cooking phase
+  if (!state.voiceMode.ctx) state.voiceMode.ctx = {};
+  state.voiceMode.ctx.phase = 'cooking';
+  state.voiceMode.ctx.servings = servings;
+  state.voiceMode.ctx.current_step = 0;
+  state.ingredientsManuallyEdited = false;
+  state.voiceMode.waitingForCookingConfirmation = false;
+  state.voiceMode.waitingForSubstitutionConfirmation = false;
+
+  // Highlight first step
+  qsa('.step').forEach((el, i) => el.classList.toggle('active-step', i === 0));
+
+  try {
+    // Sync cooking start to backend
+    const res = await fetch(`${API}/api/coach`, {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ recipeId, command: 'init', user: state.currentUser?.email || '' })
+    });
+    const data = await res.json();
+    if (res.ok) {
+      let stepText = data.stepText || (state.selectedRecipe?.steps?.[0]) || '';
+
+      // Apply substitutions to current step
+      for (const [original, substitute] of Object.entries(state.appliedSubstitutions || {})) {
+        const regex = new RegExp(`\\b${original}\\b`, 'gi');
+        stepText = stepText.replace(regex, substitute);
+      }
+
+      if (state.voiceMode.active) {
+        // Read ONLY the first step with substitutions applied
+        await speakText(`Step 1 of ${data.totalSteps}. ${stepText}`);
+        await speakText("When you have finished this step, please say 'done'.");
+        state.voiceMode.waitingForConfirmation = true;
+        setVoiceStatus('Waiting for confirmation...');
+      }
+    }
+  } catch (e) {
+    console.error('Start cooking error', e);
+  }
+}
+
+let recognition;
+function startCommandRecognition() {
+  try {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    recognition = new SR();
+    recognition.lang = 'en-IN';
+    recognition.continuous = true;
+    // allow interim results to improve recognition of short utterances
+    recognition.interimResults = true;
+    recognition.maxAlternatives = 5;
+    // mark recognition as active so speakText knows whether to resume it after speaking
+    state.voiceMode.recognitionActive = true;
+
+    recognition.onresult = async (event) => {
+      // Combine results into a single transcript for this event
+      let combined = '';
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const res = event.results[i];
+        const alt = res[0] && res[0].transcript ? res[0].transcript.trim() : '';
+        combined = combined ? `${combined} ${alt}`.trim() : alt;
+        if (res.isFinal) {
+          // final result: handle full phrase
+          if (combined) {
+            console.debug('STT final transcript:', combined);
+            await handleVoiceCommand(combined);
+          }
+          combined = '';
+        } else {
+          // interim: log for debugging (don't act yet)
+          console.debug('STT interim transcript:', alt);
+        }
+      }
+    };
+
+    recognition.onerror = (e) => { console.error('Speech error', e.error || e); setVoiceStatus('Speech error'); };
+    recognition.onend = () => {
+      // auto-restart only if recognition was intended to stay active (prevents restarting while TTS is playing)
+      if (state.voiceMode.active && state.voiceMode.recognitionActive) {
+        try { recognition.start(); } catch (err) { console.error('Recognition restart failed', err); }
+      }
+    };
+    recognition.start();
+  } catch (e) {
+    console.error('Web Speech start error', e);
+    state.voiceMode.recognitionActive = false;
+    captureAndSendTurn();
+  }
+}
+function stopCommandRecognition() { try { state.voiceMode.recognitionActive = false; recognition && recognition.stop(); } catch {} }
+
+async function handleVoiceCommand(phraseRaw) {
+  if (!state.voiceMode.active) return;
+  // normalize and improve recognition handling
+  let phrase = (phraseRaw || '').toLowerCase();
+  // helper: convert common number words to digits to handle 'four' and similar
+  function normalizeNumberWords(s) {
+    if (!s) return s;
+    const map = { zero:0, one:1, two:2, three:3, four:4, five:5, six:6, seven:7, eight:8, nine:9, ten:10, eleven:11, twelve:12 };
+    // word boundary replace
+    Object.keys(map).forEach(w => {
+      const re = new RegExp('\\b' + w + '\\b', 'gi');
+      s = s.replace(re, String(map[w]));
+    });
+    return s;
+  }
+
+  phrase = normalizeNumberWords(phrase);
+  const recipeId = state.selectedRecipe?.id || state.voiceMode?.currentRecipeId || '';
+  if (!recipeId) {
+    console.warn('No recipe selected for voice command');
+    return;
+  }
+
+  // Check if waiting for user to confirm ready to cook
+  if (state.waitingForStepsReadout) {
+    const isReadyToStart = /(start|ready|begin|let'?s cook|let's cook|go|yes)/.test(phrase);
+    if (isReadyToStart) {
+      state.waitingForStepsReadout = false;
+      const servings = getCurrentServings();
+      await startCooking(servings, []);
+      return;
+    } else {
+      // User said something but didn't confirm start
+      await speakText("Say 'start' or 'ready' when you're prepared to begin cooking.");
+      return;
+    }
+  }
+
+
+  // Check if waiting for cooking confirmation (after manual adjustments)
+  if (state.voiceMode.waitingForCookingConfirmation) {
+    const positive = /(yes|yeah|yup|let'?s cook|let's cook|start|ready|sure|go|confirm)/.test(phrase);
+    const negative = /(not yet|later|wait|no)/.test(phrase);
+    if (negative) {
+      await speakText("Okay, adjust the ingredients as needed. Say 'ready to cook' when you are done.");
+      setVoiceStatus('Waiting for confirmation...');
+      return;
+    }
+    if (positive) {
+      state.voiceMode.waitingForCookingConfirmation = false;
+      await confirmAndStartCooking();
+      return;
+    }
+  }
+
+  // Quick detection: servings like "for 4 servings" or standalone number
+  const servingsMatch = phrase.match(/(?:for\s+)?(\d{1,2})\s*(?:servings?|people|persons|guests)?/);
+  if (servingsMatch) {
+    const n = parseInt(servingsMatch[1], 10);
+    if (!isNaN(n)) {
+      await applyServingsValue(n);
+      // applyServingsValue will automatically read ingredients if in voice mode
+      return;
+    }
+  }
+
+  // Better intent parsing to handle longer sentences and variations
+  function parseIntent(p) {
+    const out = { intent: null, ingredient: null };
+    if (/\b(start|begin|ready|cook)\b/.test(p) && /cook|ready/.test(p)) { out.intent = 'ready_to_cook'; return out; }
+    if (/\b(start|begin)\b/.test(p)) { out.intent = 'start'; return out; }
+    if (/(\bnext\b|\bcontinue\b|\bproceed\b)/.test(p)) { out.intent = 'next'; return out; }
+    if (/(\b(previous|prev|go back|back)\b)/.test(p)) { out.intent = 'previous'; return out; }
+    if (/(\b(repeat|say that again|again|replay|can you repeat)\b)/.test(p)) { out.intent = 'repeat'; return out; }
+    if (/(\b(done|finished|completed|i finished)\b)/.test(p)) { out.intent = 'done'; return out; }
+    if (/(read (the )?ingredients|list ingredients|what do i need)/.test(p)) { out.intent = 'read_ingredients'; return out; }
+    // how much anywhere: capture next words up to punctuation or keywords
+    const hm = p.match(/how much(?: of)?\s+([a-z\s]+?)(?:\?|\.|$| for| should| is| do| please)/);
+    if (hm && hm[1]) { out.intent = 'how_much'; out.ingredient = hm[1].trim(); return out; }
+    const hm2 = p.match(/how much(?: of)?\s+([a-z\s]+)$/);
+    if (hm2 && hm2[1]) { out.intent = 'how_much'; out.ingredient = hm2[1].trim(); return out; }
+    return out;
+  }
+
+  const parsed = parseIntent(phrase);
+  const isNext = parsed.intent === 'next';
+  const isPrev = parsed.intent === 'previous';
+  const isRepeat = parsed.intent === 'repeat';
+  const isDone = parsed.intent === 'done';
+  const isReadIngredients = parsed.intent === 'read_ingredients';
+  const isReadyToCook = parsed.intent === 'ready_to_cook';
+  const mHowMuch = parsed.intent === 'how_much' ? [null, parsed.ingredient] : null;
+
+  // Helper: build a spoken ingredients list including quantities
+  function buildIngredientsText(recipe, servings) {
+    if (!recipe) return '';
+    const ings = recipe.ingredients || [];
+    if (!ings.length) return 'No ingredients found for this recipe.';
+    const parts = ings.map(i => {
+      const name = i.name || '';
+      const qty = (i.qty === undefined || i.qty === null || i.qty === '') ? '' : i.qty;
+      const unit = i.unit || '';
+      if (qty === '') return `${name}`;
+      return `${qty} ${unit} ${name}`.trim();
+    });
+    return `For ${servings} servings: ` + parts.join(', ');
+  }
+
+  // Extract only the first step from a multi-step reply that may include multiple 'Step', numbered or bullet markers
+  function extractFirstStep(reply) {
+    if (!reply || typeof reply !== 'string') return reply || '';
+    const text = reply.trim();
+    // Patterns that indicate step boundaries
+    const markers = [];
+    // find 'Step N' occurrences
+    const stepRegex = /\bStep\s*\d+\b/ig;
+    let m;
+    while ((m = stepRegex.exec(text)) !== null) markers.push(m.index);
+    // find numbered list like '1.' at line starts or after newlines
+    const numRegex = /(^|\n)\s*\d+\./g;
+    while ((m = numRegex.exec(text)) !== null) markers.push(m.index + (m[1] ? m[1].length : 0));
+    // find newline-separated bullet markers (lines starting with '- ')
+    const bulletRegex = /(^|\n)\s*-\s+/g;
+    while ((m = bulletRegex.exec(text)) !== null) markers.push(m.index + (m[1] ? m[1].length : 0));
+
+    // sort unique marker positions
+    const uniq = Array.from(new Set(markers)).sort((a,b)=>a-b);
+    if (uniq.length <= 1) {
+      // not multi-step by these heuristics
+      return text;
+    }
+    // take text from start to just before second marker
+    const cutPos = uniq[1];
+    // ensure we include the first marker's label (e.g., 'Step 1')
+    const firstMarkerPos = uniq[0];
+    const firstSegment = text.substring(firstMarkerPos, cutPos).trim();
+    // if firstSegment is empty, fallback to text up to cutPos
+    if (!firstSegment) return text.substring(0, cutPos).trim();
+    return firstSegment;
+  }
+
+  function isMultiStep(reply) {
+    if (!reply || typeof reply !== 'string') return false;
+    const checks = ['\nStep ', ' Step\d', '\n\d+\.', '\n- '];
+    let count = 0;
+    try {
+      if ((reply.match(/\bStep\s*\d+\b/g)||[]).length > 1) return true;
+      if ((reply.match(/(^|\n)\s*\d+\./g)||[]).length > 1) return true;
+      if ((reply.match(/(^|\n)\s*-\s+/g)||[]).length > 1) return true;
+    } catch (e) { return false; }
+    return false;
+  }
+
+  try {
+    // If we're waiting for initial 'start cooking' confirmation, accept 'start'/'yes' to begin
+    if (state.voiceMode.waitingForStartConfirmation) {
+      const positive = /(yes|yeah|yup|let'?s cook|let's cook|start|ready|sure|go)/.test(phrase);
+      const negative = /(not yet|later|wait|no)/.test(phrase);
+      if (negative) {
+        await speakText('Okay, say "yes" when you are ready to begin.');
+        setVoiceStatus('Waiting to start...');
+        return;
+      }
+      if (!positive) {
+        // ignore other commands while waiting
+        setVoiceStatus('Waiting to start...');
+        return;
+      }
+
+      // user confirmed -- begin cooking flow by sending 'start' turn to backend
+      state.voiceMode.waitingForStartConfirmation = false;
+      setVoiceStatus('Starting...');
+      try {
+        // send the actual user confirmation phrase to backend (e.g., 'yes')
+        const initRes = await fetch(`${API}/api/voice/chat`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ recipeId, turn: phraseRaw, context: state.voiceMode.ctx || {}, user: state.currentUser?.email || '' })
+        });
+        const initData = await (async r => { try { return await r.json(); } catch(e){ return { reply: '' }; } })(initRes);
+        state.voiceMode.ctx = initData.context || state.voiceMode.ctx;
+
+        // Ask /api/coach for the authoritative current step and speak only that
+        try {
+          const coachRes = await fetch(`${API}/api/coach`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ recipeId, command: 'get', user: state.currentUser?.email || '' })
+          });
+          const coachData = await (async r=>{ try { return await r.json(); } catch { return null; } })(coachRes);
+          if (coachRes.ok && coachData) {
+            const idx = coachData.stepIndex || 0;
+            qsa('.step').forEach((el, i) => el.classList.toggle('active-step', i === idx));
+            const stepText = coachData.stepText || (state.selectedRecipe?.steps?.[idx]) || '';
+            const total = coachData.totalSteps || (state.selectedRecipe?.steps?.length) || '';
+            if (stepText) {
+              await speakText(`Step ${idx + 1} of ${total}. ${stepText}`);
+              await speakText("When you have finished this step, please say 'done'.");
+              state.voiceMode.waitingForConfirmation = true;
+              setVoiceStatus('Waiting for confirmation...');
+              state.voiceMode.ctx.current_step = idx;
+              return;
+            }
+          }
+        } catch (e) { console.error('Coach get after start error', e); }
+
+        // fallback: speak backend reply if coach failed
+        if (initData.reply) await speakText(initData.reply);
+      } catch (e) { console.error('Start confirm error', e); }
+      setVoiceStatus('Listening...');
+      return;
+    }
+
+    // If we're waiting for explicit confirmation, only accept 'done', 'repeat', or ingredient queries.
+    if (state.voiceMode.waitingForConfirmation) {
+      if (!isDone && !isRepeat && !isReadIngredients && !mHowMuch) {
+        // ignore spurious commands until user confirms
+        setVoiceStatus('Waiting for confirmation...');
+        return;
+      }
+      // If user confirmed, clear the waiting flag so normal flow continues
+      if (isDone) {
+        state.voiceMode.waitingForConfirmation = false;
+      }
+    }
+
+    if (isReadyToCook) {
+      await confirmAndStartCooking();
+      return;
+    }
+
+    if (isNext || isPrev || isRepeat) {
+      const cmd = isNext ? 'next' : (isPrev ? 'previous' : 'repeat');
+      const res = await fetch(`${API}/api/coach`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ recipeId, command: cmd, user: state.currentUser?.email || '' })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        // highlight step
+        const idx = data.stepIndex || 0;
+        qsa('.step').forEach((el, i) => el.classList.toggle('active-step', i === idx));
+        const reply = `Step ${idx + 1} of ${data.totalSteps}. ${data.stepText}`;
+        // speak the step, then prompt the user to say 'done' when finished
+        await speakText(reply);
+        // short confirmation prompt
+        await speakText("When you have finished this step, please say 'done'.");
+        // set status and wait for user confirmation (recognition will be active for web speech)
+        setVoiceStatus('Waiting for confirmation...');
+        state.voiceMode.waitingForConfirmation = true;
+        return;
+      }
+    }
+
+    // If user says done/finished, advance to next step (confirmation)
+    if (isDone) {
+      try {
+        // If we're in the cooking phase and have local step data, advance locally first to avoid skipping
+        if (state.voiceMode.ctx?.phase === 'cooking' && state.selectedRecipe?.steps?.length) {
+          const total = state.selectedRecipe.steps.length;
+          let idx = state.voiceMode.ctx.current_step || 0;
+          if (idx < total - 1) {
+            idx = idx + 1;
+            state.voiceMode.ctx.current_step = idx;
+            qsa('.step').forEach((el, i) => el.classList.toggle('active-step', i === idx));
+            let stepText = state.selectedRecipe.steps[idx] || '';
+            // Apply substitutions to current step
+            for (const [original, substitute] of Object.entries(state.appliedSubstitutions || {})) {
+              const regex = new RegExp(`\\b${original}\\b`, 'gi');
+              stepText = stepText.replace(regex, substitute);
+            }
+            await speakText(`Step ${idx + 1} of ${total}. ${stepText}`);
+            await speakText("When you have finished this step, please say 'done'.");
+            setVoiceStatus('Waiting for confirmation...');
+            state.voiceMode.waitingForConfirmation = true;
+          } else {
+            // final step finished
+            await speakText("You have completed all steps. Enjoy your meal.");
+            state.voiceMode.waitingForConfirmation = false;
+            state.voiceMode.active = false;
+            setVoiceStatus('Idle');
+          }
+
+          // fire-and-forget backend sync to keep server state in sync
+          fetch(`${API}/api/coach`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ recipeId, command: 'next', user: state.currentUser?.email || '' })
+          }).catch(e => console.error('Confirmation sync error', e));
+
+          return;
+        }
+
+        // Fallback: call backend to advance
+        const res = await fetch(`${API}/api/coach`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ recipeId, command: 'next', user: state.currentUser?.email || '' })
+        });
+        const data = await res.json();
+        if (res.ok) {
+          const idx = data.stepIndex || 0;
+          let stepText = data.stepText || '';
+          // Apply substitutions to current step
+          for (const [original, substitute] of Object.entries(state.appliedSubstitutions || {})) {
+            const regex = new RegExp(`\\b${original}\\b`, 'gi');
+            stepText = stepText.replace(regex, substitute);
+          }
+          qsa('.step').forEach((el, i) => el.classList.toggle('active-step', i === idx));
+          const reply = `Step ${idx + 1} of ${data.totalSteps}. ${stepText}`;
+          await speakText(reply);
+          await speakText("When you have finished this step, please say 'done'.");
+          setVoiceStatus('Waiting for confirmation...');
+          state.voiceMode.waitingForConfirmation = true;
+          return;
+        }
+      } catch (e) { console.error('Confirmation next error', e); }
+    }
+
+    if (isReadIngredients) {
+      const servings = getCurrentServings();
+      // Prefer building the text locally (includes quantities) if we have the recipe in state
+      let text = '';
+      try {
+        const recipe = state.selectedRecipe || state.adminDishes.find(d => d.id === recipeId) || null;
+        if (recipe && recipe.ingredients && recipe.ingredients.length) {
+          // if user is signed in, ask backend so preferences are applied
+          if (state.currentUser?.email) {
+            const res = await fetch(`${API}/api/voice/read-ingredients`, {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ recipeId, servings, user: state.currentUser.email })
+            });
+            const data = await res.json(); if (res.ok) text = data.text || '';
+          } else {
+            text = buildIngredientsText(recipe, servings);
+          }
+        } else {
+          const res = await fetch(`${API}/api/voice/read-ingredients`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ recipeId, servings, user: state.currentUser?.email || '' })
+          });
+          const data = await res.json();
+          if (res.ok) text = data.text || '';
+        }
+      } catch (e) { console.error('Read ingredients error', e); }
+
+      if (text) {
+        await speakText(text);
+        setVoiceStatus('Waiting for confirmation...');
+        state.voiceMode.waitingForConfirmation = true;
+        return;
+      }
+    }
+
+    if (mHowMuch && mHowMuch[1]) {
+      const ingredient = mHowMuch[1].trim();
+      const servings = getCurrentServings();
+      const res = await fetch(`${API}/api/voice/how-much`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ recipeId, ingredient, servings, user: state.currentUser?.email || '' })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        await speakText(data.text || '');
+        // remain in same step, do not auto-advance
+        if (state.voiceMode.waitingForConfirmation) setVoiceStatus('Waiting for confirmation...'); else setVoiceStatus('Listening...');
+        return;
+      }
+    }
+
+    // Fallback: send to chat intent handler
+    const chatRes = await fetch(`${API}/api/voice/chat`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ recipeId, turn: phraseRaw, context: state.voiceMode.ctx || {}, user: state.currentUser?.email || '' })
+    });
+    const chatData = await (async res => {
+      try { return await res.json(); } catch (e) { try { const t = await res.text(); return { reply: t }; } catch { return { reply: '' }; } }
+    })(chatRes);
+    if (chatRes.ok) {
+      updateVoiceCtx(chatData.context || {});
+
+      if (state.voiceMode.ctx?.phase === 'cooking') {
+        // When in cooking phase, fetch authoritative step from /api/coach to avoid multi-step replies
+        try {
+          const coachRes = await fetch(`${API}/api/coach`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ recipeId, command: 'get', user: state.currentUser?.email || '' })
+          });
+          const coachData = await (async r => { try { return await r.json(); } catch { return null; } })(coachRes);
+          if (coachRes.ok && coachData) {
+            const idx = coachData.stepIndex || 0;
+            qsa('.step').forEach((el, i) => el.classList.toggle('active-step', i === idx));
+            const stepText = coachData.stepText || (state.selectedRecipe?.steps?.[idx]) || '';
+            const total = coachData.totalSteps || (state.selectedRecipe?.steps?.length) || '';
+            if (stepText) {
+              await speakText(`Step ${idx + 1} of ${total}. ${stepText}`);
+              await speakText("When you have finished this step, please say 'done'.");
+              state.voiceMode.waitingForConfirmation = true;
+              state.voiceMode.ctx.current_step = idx;
+              return;
+            }
+          }
+        } catch (e) { console.error('coach get error', e); }
+        // fallback to chat reply if coach failed
+        await speakText(chatData.reply || '');
+      } else {
+        await speakText(chatData.reply || '');
+      }
+    } else {
+      console.error('Chat endpoint error', chatRes.status, chatData);
+      if (chatData && chatData.reply) await speakText(chatData.reply);
+    }
+  } catch (e) {
+    console.error('Command handle error', e);
+  }
+}
+
+// Advance step locally and speak next step (reusable by voice 'done' and Done buttons)
+async function advanceStepLocal(recipeId) {
+  try {
+    if (!state.selectedRecipe || !state.selectedRecipe.steps) return;
+    const total = state.selectedRecipe.steps.length;
+    let idx = state.voiceMode.ctx?.current_step || 0;
+    if (idx < total - 1) {
+      idx = idx + 1;
+      if (!state.voiceMode.ctx) state.voiceMode.ctx = {};
+      state.voiceMode.ctx.current_step = idx;
+      qsa('.step').forEach((el, i) => el.classList.toggle('active-step', i === idx));
+      let stepText = state.selectedRecipe.steps[idx] || '';
+      // Apply substitutions to current step
+      for (const [original, substitute] of Object.entries(state.appliedSubstitutions || {})) {
+        const regex = new RegExp(`\\b${original}\\b`, 'gi');
+        stepText = stepText.replace(regex, substitute);
+      }
+      await speakText(`Step ${idx + 1} of ${total}. ${stepText}`);
+      await speakText("When you have finished this step, please say 'done'.");
+      setVoiceStatus('Waiting for confirmation...');
+      state.voiceMode.waitingForConfirmation = true;
+    } else {
+      await speakText("You have completed all steps. Enjoy your meal.");
+      state.voiceMode.waitingForConfirmation = false;
+      state.voiceMode.active = false;
+      setVoiceStatus('Idle');
+    }
+
+    // sync to backend without awaiting
+    fetch(`${API}/api/coach`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ recipeId, command: 'next', user: state.currentUser?.email || '' }) }).catch(e => console.error('Confirmation sync error', e));
+  } catch (e) { console.error('advanceStepLocal error', e); }
+}
+
+async function speakText(text) {
+  if (!text) return;
+  // prevent reading multiple steps in one go: if text contains several 'Step N' markers, trim to first
+  try {
+    if (isMultiStep(text)) {
+      text = extractFirstStep(text);
+      console.debug('speakText trimmed to first step');
+    }
+  } catch (e) { /* ignore */ }
+
+  const prevRecognitionActive = !!state.voiceMode.recognitionActive;
+  try {
+    setVoiceStatus('Speaking...');
+    // stop recognition while speaking to avoid S2T picking up TTS audio
+    try { stopCommandRecognition(); } catch {}
+    // stop any active media recorder (recorder fallback)
+    try { if (state.voiceMode.mediaRecorder && state.voiceMode.mediaRecorder.state !== 'inactive') state.voiceMode.mediaRecorder.stop(); } catch (e) { console.error('Failed to stop mediaRecorder before TTS', e); }
+
+    const ttsRes = await fetch(`${API}/api/voice/tts`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+    if (!ttsRes.ok) return;
+    const audioBuf = await ttsRes.arrayBuffer();
+    const ablob = new Blob([audioBuf], { type: 'audio/mpeg' });
+    const url = URL.createObjectURL(ablob);
+
+    // stop any existing audio
+    try {
+      if (state.voiceMode.currentAudio) {
+        try { state.voiceMode.currentAudio.pause(); } catch {}
+        try { URL.revokeObjectURL(state.voiceMode.currentAudio.src); } catch {}
+        state.voiceMode.currentAudio = null;
+      }
+    } catch (e) {}
+
+    const audio = new Audio(url);
+    state.voiceMode.currentAudio = audio;
+    audio.preload = 'auto';
+
+    await new Promise((resolve) => {
+      const cleanup = () => {
+        try { URL.revokeObjectURL(url); } catch {}
+        state.voiceMode.currentAudio = null;
+        resolve();
+      };
+      audio.addEventListener('ended', cleanup, { once: true });
+      audio.addEventListener('error', cleanup, { once: true });
+      audio.play().catch(err => {
+        console.error('Audio play blocked or failed:', err);
+        setVoiceStatus('Tap to play response');
+        // still resolve so caller can continue
+        cleanup();
+      });
+    });
+  } catch (e) {
+    console.error('speakText error', e);
+  } finally {
+    setVoiceStatus('Listening...');
+    // resume recognition only if it was active before speaking and voice mode is still active
+    if (prevRecognitionActive && state.voiceMode.active) {
+      try { startCommandRecognition(); } catch (e) { console.error('Failed to restart recognition', e); }
+    }
+  }
+}
+
+function showVoiceFeedback() {
+  const overlay = qs('#voiceFeedbackOverlay');
+  if (overlay) {
+    overlay.classList.remove('hidden');
+    overlay.style.display='flex';
+  }
+}
+
+function hideVoiceFeedback() {
+  const overlay = qs('#voiceFeedbackOverlay');
+  if (overlay) {
+    overlay.classList.add('hidden');
+    overlay.style.display='none';
+  }
+}
+
+function attachFeedbackListeners() {
+  qsa('.btn-feedback').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      const feedbackType = e.target.dataset.feedback;
+      simulateFeedbackVoice(feedbackType);
+    });
+  });
+}
+
+function simulateFeedbackVoice(feedbackType) {
+  qsa('.btn-feedback').forEach(b => b.classList.remove('selected'));
+  qsa(`[data-feedback="${feedbackType}"]`).forEach(b => b.classList.add('selected'));
+
+  let feedbackText = '';
+  if (feedbackType === 'salt-less') feedbackText = 'too salty';
+  else if (feedbackType === 'salt-perfect') feedbackText = 'perfect';
+  else if (feedbackType === 'salt-more') feedbackText = 'needs salt';
+  else if (feedbackType === 'spice-less') feedbackText = 'too spicy';
+  else if (feedbackType === 'spice-perfect') feedbackText = 'perfect';
+  else if (feedbackType === 'spice-more') feedbackText = 'more spice';
+
+  setTimeout(() => {
+    state.voiceMode.ctx.userFeedback = feedbackText;
+    captureAndSendTurn(state.voiceMode.currentRecipeId, feedbackText);
+    hideVoiceFeedback();
+  }, 300);
+}
+
+async function captureAndSendTurn(recipeId) {
+  if (!state.voiceMode.active) return;
+
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  const mime = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : 'audio/ogg; codecs=opus';
+  const chunks = [];
+  const rec = new MediaRecorder(stream, { mimeType: mime });
+  state.voiceMode.mediaRecorder = rec;
+
+  rec.ondataavailable = e => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+  rec.onerror = (e) => { console.error('MediaRecorder error:', e.error || e); setVoiceStatus('Mic error'); };
+  rec.onstart = () => setVoiceStatus('Listening...');
+
+  rec.onstop = async () => {
+    try {
+      const blob = new Blob(chunks, { type: mime });
+      const form = new FormData();
+      form.append('audio', blob, mime.includes('webm') ? 'input.webm' : 'input.ogg');
+
+      // STT
+      setVoiceStatus('Transcribing...');
+      let transcript = '';
+      try {
+        const sttRes = await fetch(`${API}/api/voice/stt`, { method:'POST', body: form });
+        if (!sttRes.ok) {
+          console.error('STT HTTP error', sttRes.status, await sttRes.text());
+        } else {
+          const sttData = await sttRes.json();
+          transcript = (sttData.text || '').trim();
+        }
+      } catch (err) { console.error('STT error', err); }
+
+      // If no transcript, keep listening unless we're waiting for explicit confirmation
+      if (!transcript) {
+        if (state.voiceMode.waitingForConfirmation) {
+          setVoiceStatus('Waiting for confirmation...');
+          return;
+        }
+        setVoiceStatus('Listening...');
+        if (state.voiceMode.active) captureAndSendTurn(recipeId);
+        return;
+      }
+
+      // Optional dish quick-detect
+      if (!recipeId) {
+        try {
+          const quick = await fetch(`${API}/api/voice`, {
+            method:'POST', headers:{'Content-Type':'application/json'},
+            body: JSON.stringify({ text: transcript })
+          });
+          const quickData = await quick.json();
+          if (quick.ok && quickData.recipe?.id) {
+            if (!state.selectedRecipe || state.selectedRecipe.id !== quickData.recipe.id) {
+              const rr = await (await fetch(`${API}/api/recipes/${quickData.recipe.id}`)).json();
+              state.selectedRecipe = rr; renderRecipeDetail(rr);
+            }
+          }
+        } catch {}
+      }
+
+      // Chat
+      let replyText = '';
+      try {
+        const chatPayload = {
+          recipeId: recipeId || state.selectedRecipe?.id || '',
+          turn: transcript,
+          context: state.voiceMode.ctx || {},
+          user: state.currentUser?.email || ''
+        };
+        const chatRes = await fetch(`${API}/api/voice/chat`, {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify(chatPayload)
+        });
+        const chatData = await (async r=>{ try { return await r.json(); } catch { return { reply: '' }; } })(chatRes);
+        updateVoiceCtx(chatData.context || {});
+
+        // If we're in cooking phase, DO NOT speak chatData.reply directly (it may contain many steps).
+        if (state.voiceMode.ctx?.phase === 'cooking') {
+          try {
+            const coachRes = await fetch(`${API}/api/coach`, {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ recipeId: recipeId || state.selectedRecipe?.id || '', command: 'get', user: state.currentUser?.email || '' })
+            });
+            const coachData = await (async r=>{ try { return await r.json(); } catch { return null; } })(coachRes);
+            if (coachRes.ok && coachData) {
+              replyText = coachData.stepText || chatData.reply || '';
+              const idx = coachData.stepIndex || 0; qsa('.step').forEach((el, i) => el.classList.toggle('active-step', i === idx));
+            } else {
+              // fallback: trim chat reply to first step if multi
+              replyText = (chatData.reply && isMultiStep(chatData.reply)) ? extractFirstStep(chatData.reply) : (chatData.reply || '');
+            }
+          } catch (e) {
+            console.error('Coach fetch failed', e);
+            replyText = (chatData.reply && isMultiStep(chatData.reply)) ? extractFirstStep(chatData.reply) : (chatData.reply || '');
+          }
+        } else {
+          replyText = chatData.reply || '';
+        }
+
+        if (state.voiceMode.ctx?.phase === 'feedback') {
+          showVoiceFeedback();
+          attachFeedbackListeners();
+        }
+      } catch (err) { console.error('Chat error', err); replyText = 'There was a problem understanding the request.'; }
+
+      // TTS
+      if (replyText) {
+        setVoiceStatus('Speaking...');
+        try {
+          // centralize playback and sequencing through speakText which ensures recognition is paused during TTS
+          const toSpeak = (state.voiceMode.ctx?.phase === 'cooking' && isMultiStep(replyText)) ? extractFirstStep(replyText) : replyText;
+          await speakText(toSpeak);
+        } catch (err) {
+          console.error('TTS playback error', err);
+          setVoiceStatus('TTS error');
+        }
+      }
+
+      // For recorder-based fallback, do not auto-restart capture. Wait for explicit user confirmation.
+      if (supportsWebSpeech()) {
+        // web speech will have restarted inside speakText if it was active; mark waiting state
+        state.voiceMode.waitingForConfirmation = true;
+        setVoiceStatus('Waiting for confirmation...');
+      } else {
+        // stop loop and wait for user to trigger next capture (prevents continuous automatic recordings)
+        state.voiceMode.waitingForConfirmation = true;
+        setVoiceStatus('Waiting for confirmation...');
+      }
+    } finally {
+      try { stream.getTracks().forEach(t => t.stop()); } catch {}
+    }
+  };
+
+  rec.start();
+  setTimeout(() => {
+    if (rec.state !== 'inactive') {
+      try { rec.stop(); } catch (e) { console.error('stop failed', e); }
+    }
+  }, 4000);
+}
+
+// Admin functions
+function renderAdmin() {
+  const adminDishesDiv = qs('#adminDishesList');
+  if (!adminDishesDiv) return;
+
+  if (!state.currentUser || state.currentUser.email !== ADMIN_EMAIL) {
+    adminDishesDiv.innerHTML = '<div class="muted">Admin access only. Please login as admin.</div>';
+    return;
+  }
+
+  on(qs('#adminSearchBtn'), 'click', adminSearchCSV);
+  on(qs('#adminUploadBtn'), 'click', adminUploadDish);
+  on(qs('#adminGenerateBtn'), 'click', adminGenerateWithGemini);
+  on(qs('#adminApproveBtn'), 'click', adminApproveGenerated);
+  loadAdminDishes();
+}
+
+async function adminSearchCSV() {
+  const dishName = (qs('#adminDishName')?.value || '').trim();
+  if (!dishName) {
+    alert('Enter a dish name to search');
+    return;
+  }
+
+  const resultDiv = qs('#adminSearchResult');
+  const previewBox = qs('#adminPreviewBox');
+  const approveBtn = qs('#adminApproveBtn');
+  const statusDiv = qs('#adminGeminiStatus');
+  if (statusDiv) { statusDiv.textContent = ''; statusDiv.classList.remove('error','success'); }
+  if (approveBtn) approveBtn.disabled = true;
+  if (previewBox) { previewBox.classList.add('hidden'); previewBox.innerHTML = ''; }
+  if (!resultDiv) return;
+
+  resultDiv.classList.add('hidden');
+  resultDiv.innerHTML = '<div class="muted">Searching CSV...</div>';
+  resultDiv.classList.remove('hidden');
+
+  try {
+    const res = await fetch(`${API}/api/recipes/csv/search`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: dishName })
+    });
+
+    const data = await res.json();
+
+    if (!res.ok || !data.found) {
+      resultDiv.innerHTML = `<div style="color: #dc2626;">❌ Exact match not found. You can generate with Gemini.</div>`;
+      return;
+    }
+
+    const recipe = data.recipes[0];
+    state.adminPreview = { ...recipe, photo: '' };
+    resultDiv.innerHTML = `
+      <h5>✓ Found: ${escapeHtml(recipe.name)}</h5>
+      <div class="admin-result-item">
+        <div class="admin-result-label">Ingredients:</div>
+        <div class="admin-result-value">${escapeHtml(recipe.ingredients)}</div>
       </div>
-    </div>
-  `; 
-} 
+      <div class="admin-result-item">
+        <div class="admin-result-label">Instructions:</div>
+        <div class="admin-result-value">${escapeHtml(recipe.instructions)}</div>
+      </div>
+      <div style="margin-top:8px">
+        <button class="btn" id="adminAddToSiteBtn">Add to Site (no CSV change)</button>
+      </div>
+    `;
+    // attach handler
+    on(qs('#adminAddToSiteBtn'), 'click', () => adminPublishCSV(recipe));
+  } catch (e) {
+    console.error('CSV search error:', e);
+    resultDiv.innerHTML = '<div style="color: #dc2626;">Error searching CSV</div>';
+  }
+}
 
-// AUTH 
-function setupAuth() { 
-  const userStr = localStorage.getItem('cookmateUser'); 
-  if (userStr) { 
-    try { 
-      state.currentUser = JSON.parse(userStr); 
-    } catch (e) { 
-      localStorage.removeItem('cookmateUser'); 
-    } 
-  } 
-  const authOverlay = qs('#authOverlay'); 
-  const closeBtn = qs('.closeBtn'); 
-  const authTabs = qsa('.auth-tab'); 
-  const authForm = qs('#authForm'); 
-  const authSubmit = qs('#authSubmit'); 
-  if (closeBtn) { 
-    on(closeBtn, 'click', () => { 
-      authOverlay.classList.add('hidden'); 
-    }); 
-  } 
-  if (authOverlay) { 
-    on(authOverlay, 'click', (e) => { 
-      if (e.target === authOverlay) { 
-        authOverlay.classList.add('hidden'); 
-      } 
-    }); 
-  } 
-  authTabs.forEach(tab => { 
-    on(tab, 'click', () => { 
-      authTabs.forEach(t => t.classList.remove('active')); 
-      tab.classList.add('active'); 
-      const mode = tab.dataset.tab; 
-      if (authSubmit) { 
-        authSubmit.textContent = mode === 'login' ? 'Login' : 'Register'; 
-      } 
-    }); 
-  }); 
-  if (authForm) { 
-    on(authForm, 'submit', async (e) => { 
-      e.preventDefault(); 
-      const email = qs('#authEmail')?.value?.trim(); 
-      const password = qs('#authPassword')?.value; 
-      const mode = qs('.auth-tab.active')?.dataset.tab || 'login'; 
-      const errorDiv = qs('.auth-error'); 
-      if (!email || !password) { 
-        if (errorDiv) { 
-          errorDiv.textContent = 'Please fill in all fields'; 
-          errorDiv.classList.remove('hidden'); 
-        } 
-        return; 
-      } 
-      try { 
-        const endpoint = mode === 'login' ? '/api/auth/login' : '/api/auth/register'; 
-        const res = await fetch(`${API}${endpoint}`, { 
-          method: 'POST', 
-          headers: { 'Content-Type': 'application/json' }, 
-          body: JSON.stringify({ email, pass: password }) 
-        }); 
-        const data = await res.json(); 
-        if (!res.ok || !data.success) { 
-          if (errorDiv) { 
-            errorDiv.textContent = data.error || 'Authentication failed'; 
-            errorDiv.classList.remove('hidden'); 
-          } 
-          return; 
-        } 
-        loginSuccess(data.user); 
-        authForm.reset(); 
-        if (errorDiv) errorDiv.classList.add('hidden'); 
-      } catch (err) { 
-        if (errorDiv) { 
-          errorDiv.textContent = 'Connection failed. Please try again.'; 
-          errorDiv.classList.remove('hidden'); 
-        } 
-      } 
-    }); 
-  } 
-} 
+async function adminUploadDish() {
+  const dishName = (qs('#adminDishName')?.value || '').trim();
+  const photoInput = qs('#adminDishPhoto');
+  const statusDiv = qs('#adminUploadStatus');
 
-function showAuthModal() { 
-  const authOverlay = qs('#authOverlay'); 
-  if (authOverlay) { 
-    authOverlay.classList.remove('hidden'); 
-  } 
-} 
+  if (!statusDiv) return;
 
-function loginSuccess(user) { 
-  state.currentUser = user; 
-  localStorage.setItem('cookmateUser', JSON.stringify(user)); 
-  const authOverlay = qs('#authOverlay'); 
-  if (authOverlay) authOverlay.classList.add('hidden'); 
-  if (state.pendingRoute) { 
-    const pending = state.pendingRoute; 
-    state.pendingRoute = null; 
-    navigateToRoute(pending); 
-  } else { 
-    renderProfile(); 
-  } 
-} 
+  if (!dishName) {
+    statusDiv.textContent = '❌ Enter a dish name';
+    statusDiv.classList.add('error');
+    statusDiv.classList.remove('success');
+    return;
+  }
 
-function setupLogoutBinding() { 
-  on(qs('#logoutBtn'), 'click', () => { 
-    stopVoiceMode();
-    state.currentUser = null; 
-    localStorage.removeItem('cookmateUser'); 
-    alert('Logged out successfully'); 
-    navigateToRoute('home'); 
-  }); 
-} 
+  if (!photoInput || !photoInput.files || !photoInput.files[0]) {
+    statusDiv.textContent = '❌ Select a photo';
+    statusDiv.classList.add('error');
+    statusDiv.classList.remove('success');
+    return;
+  }
 
-// VOICE SEARCH 
-function setupVoiceRecognition() { 
-  const voiceBtn = qs('#voiceBtn'); 
-  if (!voiceBtn) return; 
-  if (!('webkitSpeechRecognition' in window) && !('SpeechRecognition' in window)) { 
-    voiceBtn.disabled = true; 
-    voiceBtn.title = 'Voice search not supported'; 
-    return; 
-  } 
-  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition; 
-  const recognition = new SpeechRecognition(); 
-  recognition.continuous = false; 
-  recognition.interimResults = false; 
-  on(voiceBtn, 'click', () => { 
-    recognition.start(); 
-    voiceBtn.textContent = '🎤 Listening...'; 
-  }); 
-  recognition.onresult = (event) => { 
-    const transcript = event.results[0][0].transcript; 
-    const searchInput = qs('#globalSearch'); 
-    if (searchInput) { 
-      searchInput.value = transcript; 
-      const inputEvent = new Event('input', { bubbles: true }); 
-      searchInput.dispatchEvent(inputEvent); 
-    } 
-    voiceBtn.textContent = '🎙️'; 
-  }; 
-  recognition.onerror = () => { 
-    voiceBtn.textContent = '🎙️'; 
-    alert('Voice recognition error'); 
-  }; 
-  recognition.onend = () => { 
-    voiceBtn.textContent = '🎙️'; 
-  }; 
-} 
+  if (!state.currentUser || state.currentUser.email !== ADMIN_EMAIL) {
+    statusDiv.textContent = '❌ Admin access only';
+    statusDiv.classList.add('error');
+    statusDiv.classList.remove('success');
+    return;
+  }
 
-// SEARCH 
-function setupSearch() { 
-  const searchInput = qs('#globalSearch'); 
-  if (!searchInput) return; 
-  on(searchInput, 'input', () => { 
-    const q = searchInput.value.trim().toLowerCase(); 
-    if (!q) { 
-      state.recipes = [...state.allRecipes]; 
-    } else { 
-      state.recipes = state.allRecipes.filter(r => 
-        (r.name || r.title || '').toLowerCase().includes(q) || 
-        (r.cuisine || '').toLowerCase().includes(q) || 
-        (r.ingredients || []).some(ing => 
-          (typeof ing === 'string' ? ing : ing.name || '').toLowerCase().includes(q) 
-        ) 
-      ); 
-    } 
-    if (state.currentView === 'recipes' || state.currentView === 'home') { 
-      if (state.currentView === 'recipes') { 
-        renderRecipes(); 
-      } else { 
-        renderFeatured(); 
-      } 
-    } 
-  }); 
-} 
+  statusDiv.textContent = '⏳ Uploading...';
+  statusDiv.classList.remove('error', 'success');
 
-function stopVoice() { 
-  if (currentUtterance) { 
-    window.speechSynthesis.cancel(); 
-  } 
-  stopVoiceMode();
+  try {
+    const formData = new FormData();
+    formData.append('name', dishName);
+    formData.append('photo', photoInput.files[0]);
+
+    const res = await fetch(`${API}/api/admin/dishes?admin=${encodeURIComponent(state.currentUser.email)}`, {
+      method: 'POST',
+      body: formData
+    });
+
+    const data = await res.json();
+
+    if (!res.ok) {
+      statusDiv.textContent = `❌ ${data.error || 'Upload failed'}`;
+      statusDiv.classList.add('error');
+      statusDiv.classList.remove('success');
+      return;
+    }
+
+    statusDiv.textContent = `✓ Dish "${data.dish.name}" added successfully!`;
+    statusDiv.classList.add('success');
+    statusDiv.classList.remove('error');
+
+    qs('#adminDishName').value = '';
+    photoInput.value = '';
+    qs('#adminSearchResult').classList.add('hidden');
+
+    loadAdminDishes();
+  } catch (e) {
+    console.error('Upload error:', e);
+    statusDiv.textContent = '❌ Upload error: ' + e.message;
+    statusDiv.classList.add('error');
+    statusDiv.classList.remove('success');
+  }
+}
+
+async function adminPublishCSV(recipe) {
+  const statusDiv = qs('#adminGeminiStatus');
+  const photoInput = qs('#adminDishPhoto');
+  if (!state.currentUser || state.currentUser.email !== ADMIN_EMAIL) { alert('Admin only'); return; }
+  try {
+    if (statusDiv) { statusDiv.textContent = '⏳ Adding to site...'; statusDiv.classList.remove('error','success'); }
+    let res;
+    if (photoInput && photoInput.files && photoInput.files[0]) {
+      const formData = new FormData();
+      formData.append('name', recipe.name);
+      formData.append('photo', photoInput.files[0]);
+      res = await fetch(`${API}/api/admin/dishes/publish?admin=${encodeURIComponent(state.currentUser.email)}`, {
+        method: 'POST', body: formData
+      });
+    } else {
+      res = await fetch(`${API}/api/admin/dishes/publish?admin=${encodeURIComponent(state.currentUser.email)}`, {
+        method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ name: recipe.name, photo: '' })
+      });
+    }
+    const data = await res.json();
+    if (!res.ok) {
+      if (statusDiv) { statusDiv.textContent = `❌ ${data.error || 'Publish failed'}`; statusDiv.classList.add('error'); }
+      return;
+    }
+    if (statusDiv) { statusDiv.textContent = '✓ Added to site'; statusDiv.classList.add('success'); }
+    await loadAdminDishes();
+    await loadRecipes();
+    renderHome();
+  } catch (e) {
+    console.error('Publish error', e);
+    if (statusDiv) { statusDiv.textContent = '❌ Error publishing'; statusDiv.classList.add('error'); }
+  }
+}
+
+async function adminGenerateWithGemini() {
+  const dishName = (qs('#adminDishName')?.value || '').trim();
+  const statusDiv = qs('#adminGeminiStatus');
+  const resultDiv = qs('#adminSearchResult');
+  const previewBox = qs('#adminPreviewBox');
+
+  if (!dishName) { alert('Enter dish name'); return; }
+  if (!state.currentUser || state.currentUser.email !== ADMIN_EMAIL) { alert('Admin only'); return; }
+
+  if (statusDiv) { statusDiv.textContent = '⏳ Generating with Gemini...'; statusDiv.classList.remove('error','success'); }
+
+  try {
+    const res = await fetch(`${API}/api/admin/recipes/preview?admin=${encodeURIComponent(state.currentUser.email)}`, {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ name: dishName })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      console.error('Gemini preview HTTP error', data);
+      if (statusDiv) {
+        const detail = data.detail || data.raw || '';
+        statusDiv.textContent = `❌ ${data.error || 'Gemini failed'}${detail ? ': ' + (typeof detail === 'string' ? detail.slice(0,300) : JSON.stringify(detail).slice(0,300)) : ''}`;
+        statusDiv.classList.add('error');
+      }
+      return;
+    }
+
+    const preview = data.preview || data.recipe;
+    state.adminPreview = preview;
+
+    if (resultDiv) {
+      resultDiv.classList.remove('hidden');
+      resultDiv.innerHTML = `
+        <h5>${data.found ? '✓ Found' : '🔎 Preview' }: ${escapeHtml(preview.name)}</h5>
+        <div class="admin-result-item">
+          <div class="admin-result-label">Ingredients:</div>
+          <div class="admin-result-value">${escapeHtml(preview.ingredients)}</div>
+        </div>
+        <div class="admin-result-item">
+          <div class="admin-result-label">Instructions:</div>
+          <div class="admin-result-value">${escapeHtml(preview.instructions)}</div>
+        </div>
+      `;
+    }
+
+    if (previewBox) {
+      previewBox.classList.remove('hidden');
+      previewBox.innerHTML = `<img src="${getImgSrc(preview)}" alt="${escapeHtml(preview.name)}"/>`;
+    }
+
+    const approveBtn = qs('#adminApproveBtn');
+    if (approveBtn) approveBtn.disabled = false;
+    if (statusDiv) { statusDiv.textContent = data.found ? 'Exact match found. You can approve to add to admin CSV.' : 'Review preview, then approve to save.'; statusDiv.classList.add('success'); }
+  } catch (e) {
+    console.error('Gemini preview error', e);
+    if (statusDiv) { statusDiv.textContent = '❌ Error generating preview'; statusDiv.classList.add('error'); }
+  }
+}
+
+async function adminApproveGenerated() {
+  const statusDiv = qs('#adminGeminiStatus');
+  const preview = state.adminPreview;
+  const photoInput = qs('#adminDishPhoto');
+  if (!preview) { alert('Nothing to approve'); return; }
+  if (!state.currentUser || state.currentUser.email !== ADMIN_EMAIL) { alert('Admin only'); return; }
+  if (statusDiv) { statusDiv.textContent = '⏳ Saving...'; statusDiv.classList.remove('error','success'); }
+
+  try {
+    let res;
+    if (photoInput && photoInput.files && photoInput.files[0]) {
+      const formData = new FormData();
+      formData.append('name', preview.name);
+      formData.append('ingredients', preview.ingredients);
+      formData.append('instructions', preview.instructions);
+      formData.append('photo', photoInput.files[0]);
+      res = await fetch(`${API}/api/admin/recipes/approve?admin=${encodeURIComponent(state.currentUser.email)}`, {
+        method: 'POST', body: formData
+      });
+    } else {
+      res = await fetch(`${API}/api/admin/recipes/approve?admin=${encodeURIComponent(state.currentUser.email)}`, {
+        method: 'POST', headers: { 'Content-Type':'application/json' }, body: JSON.stringify({
+          name: preview.name, ingredients: preview.ingredients, instructions: preview.instructions, photo: preview.photo || ''
+        })
+      });
+    }
+
+    const data = await res.json();
+    if (!res.ok) {
+      if (statusDiv) { statusDiv.textContent = `��� ${data.error || 'Save failed'}`; statusDiv.classList.add('error'); }
+      return;
+    }
+    if (statusDiv) { statusDiv.textContent = '✓ Saved to admin CSV and recipes'; statusDiv.classList.add('success'); }
+    // Clear preview
+    const approveBtn = qs('#adminApproveBtn'); if (approveBtn) approveBtn.disabled = true;
+    state.adminPreview = null;
+    // refresh both admin dishes and recipes so it appears on main page
+    await loadAdminDishes();
+    await loadRecipes();
+    renderHome();
+  } catch (e) {
+    console.error('Approve error', e);
+    if (statusDiv) { statusDiv.textContent = '❌ Error saving'; statusDiv.classList.add('error'); }
+  }
+}
+
+
+function updateAdminUI() {
+  const loginBtn = qs('#loginBtn');
+  const logoutBtn = qs('#logoutBtn');
+  if (state.currentUser) {
+    if (loginBtn) loginBtn.style.display = 'none';
+    if (logoutBtn) logoutBtn.style.display = 'block';
+  } else {
+    if (loginBtn) loginBtn.style.display = 'block';
+    if (logoutBtn) logoutBtn.style.display = 'none';
+  }
+}
+
+// Utils / Modal
+function escapeHtml(s){ if (!s && s!==0) return ''; return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\\"/g,'"').replace(/'/g,'&#39;'); }
+function escapeHtmlAttr(s){ return escapeHtml(s); }
+function showAuth(){ const o=qs('#authOverlay'); if(o){ o.style.display='flex'; o.classList.remove('hidden'); } }
+function hideAuth(){ const o=qs('#authOverlay'); if(o){ o.style.display='none'; o.classList.add('hidden'); } }
+function setupAuth(){
+  on(qs('#loginBtn'), 'click', showAuth);
+  on(qs('#logoutBtn'), 'click', logout);
+  on(qs('#authClose'), 'click', hideAuth);
+  setupAuthUI();
+  restoreAuth();
+}
+
+function renderProfile(){
+  const el = qs('#profileInfo');
+  if (!el) return;
+  if (!state.currentUser) {
+    el.innerHTML = `<div class="muted">Not logged in. <button class="btn" onclick="showAuth()">Login / Register</button></div>`;
+    return;
+  }
+  el.innerHTML = `<div><strong>Email:</strong> ${escapeHtml(state.currentUser.email)}</div><div style="margin-top:8px"><button class="btn alt" id="logoutBtnInline">Logout</button></div>`;
+  const b = qs('#logoutBtnInline'); if (b) b.addEventListener('click', logout);
 }
