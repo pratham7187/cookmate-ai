@@ -162,8 +162,8 @@
           <h4>Add Dish from Training CSV</h4>
           <div class="admin-form card">
             <div class="input-group">
-              <label for="adminDishName">Dish Name (exact match)</label>
-              <input type="text" id="adminDishName" placeholder="e.g., Masala Dosa, Paneer Butter Masala" />
+              <label for="adminDishName">Dish Name (cook.py fuzzy search)</label>
+              <input type="text" id="adminDishName" placeholder="e.g., mango milkshake, butter chicken, dosa" />
             </div>
 
             <div class="input-group">
@@ -172,7 +172,7 @@
             </div>
 
             <div class="row">
-              <button class="btn" id="adminSearchBtn">Search (exact)</button>
+              <button class="btn" id="adminSearchBtn">Search with AI</button>
               <button class="btn alt" id="adminGenerateBtn">Generate with Gemini</button>
               <button class="btn" id="adminApproveBtn" disabled>Approve & Save</button>
             </div>

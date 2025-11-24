@@ -14,9 +14,21 @@ import csv
 import re
 import json
 import datetime
+import sys
+
+# Add training folder to path so we can import cook.py
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'training'))
 
 # Import scaling utilities
 from scaleIngredients import scale_ingredient_dynamically, get_ingredient_category
+
+# Import cook.py for fuzzy recipe search
+try:
+    from cook import find_best_recipe
+    COOK_AVAILABLE = True
+except ImportError as e:
+    print(f"Warning: cook.py not available: {e}")
+    COOK_AVAILABLE = False
 
 # Templates/static
 TEMPLATE_DIR = "Templates" if os.path.exists("Templates") else "."
@@ -681,6 +693,133 @@ def voice_command_text():
         return jsonify({"response":"There was an error handling your request"}), 500
 
 # ===== STT: local faster-whisper service =====
+
+# Pantry matching using stored recipes + cook.py utilities
+@app.route('/api/pantry/match', methods=['POST'])
+def pantry_match():
+    """Match a user's pantry ingredients to recipes.
+    Request JSON: { "ingredients": ["tomato", "onion"], "threshold": 0.7, "top_n": 5 }
+    """
+    try:
+        data_in = request.get_json() or {}
+        raw_ings = data_in.get('ingredients') or []
+        if not isinstance(raw_ings, list) or not raw_ings:
+            return jsonify({"error": "ingredients list required"}), 400
+
+        threshold = float(data_in.get('threshold', 0.7))
+        top_n = int(data_in.get('top_n', 5))
+
+        # Normalize pantry input -> set of names
+        def _norm_name(s):
+            if not s: return ''
+            s = s.strip().lower()
+            s = re.sub(r'[^a-z0-9\s]', ' ', s)
+            s = re.sub(r'\s+', ' ', s).strip()
+            return s
+
+        pantry_names = set()
+        for r in raw_ings:
+            try:
+                parsed = parse_ingredient_string(str(r))
+                name = _norm_name(parsed.get('name') or parsed.get('name', ''))
+            except Exception:
+                name = _norm_name(str(r))
+            if name:
+                pantry_names.add(name)
+
+        # Gather candidate recipes from DB
+        candidates = []
+        try:
+            for r in recipes_collection.find({}, {"_id":0, "name":1, "ingredients":1, "basic_ingredients":1}):
+                candidates.append(r)
+        except Exception:
+            pass
+        try:
+            for r in db.admin_dishes.find({}, {"_id":0, "name":1, "ingredients_parsed":1, "ingredients":1, "photo":1}):
+                # normalize format to match main recipes
+                cand = {"name": r.get('name'), "ingredients": r.get('ingredients'), "ingredients_parsed": r.get('ingredients_parsed')}
+                candidates.append(cand)
+        except Exception:
+            pass
+
+        # Helper to extract ingredient name set from a recipe doc
+        def recipe_ingredient_set(recipe_doc):
+            names = []
+            # prefer parsed list if available
+            if recipe_doc.get('ingredients_parsed'):
+                for p in recipe_doc.get('ingredients_parsed'):
+                    n = (p.get('name') or '') if isinstance(p, dict) else p
+                    if n: names.append(n)
+            else:
+                # ingredients may be stored as list of dicts or csv string
+                ing_field = recipe_doc.get('ingredients') or []
+                if isinstance(ing_field, list):
+                    for it in ing_field:
+                        if isinstance(it, dict):
+                            n = it.get('name','')
+                        else:
+                            n = str(it)
+                        if n: names.append(n)
+                else:
+                    # string CSV-style
+                    for it in str(ing_field).split(','):
+                        if it.strip(): names.append(it.strip())
+            # normalize
+            normed = set()
+            for n in names:
+                try:
+                    pn = parse_ingredient_string(n).get('name')
+                except Exception:
+                    pn = n
+                nn = _norm_name(pn)
+                if nn: normed.add(nn)
+            return normed
+
+        scored = []
+        for doc in candidates:
+            name = doc.get('name') or ''
+            ing_set = recipe_ingredient_set(doc)
+            if not ing_set: continue
+            overlap = len(ing_set & pantry_names)
+            score = overlap / float(len(ing_set)) if len(ing_set) > 0 else 0.0
+            missing = sorted(list(ing_set - pantry_names))
+            scored.append({"name": name, "score": score, "missing": missing, "ingredient_count": len(ing_set)})
+
+        # Sort by score desc
+        scored = sorted(scored, key=lambda x: x['score'], reverse=True)
+
+        # Matches above threshold
+        matches = [s for s in scored if s['score'] >= threshold]
+        matches = matches[:top_n]
+
+        # Build response entries with substitutions for missing ingredients
+        out_matches = []
+        for m in matches:
+            subs_map = {}
+            for miss in m['missing']:
+                subs = get_substitution_suggestions(miss) or []
+                subs_map[miss] = subs
+            out_matches.append({"name": m['name'], "score": round(m['score'], 3), "missing": m['missing'], "substitutions": subs_map})
+
+        # If no confident matches, include near-misses (top 5) and suggest fallback to Gemini
+        use_gemini = False
+        near_misses = []
+        if not out_matches:
+            use_gemini = True
+            # include top 5 near misses with score < threshold
+            near = [s for s in scored][:top_n]
+            for n in near:
+                subs_map = {}
+                for miss in n['missing']:
+                    subs_map[miss] = get_substitution_suggestions(miss) or []
+                near_misses.append({"name": n['name'], "score": round(n['score'],3), "missing": n['missing'], "substitutions": subs_map})
+
+        return jsonify({"matches": out_matches, "near_misses": near_misses, "use_gemini": use_gemini, "pantry_count": len(pantry_names)})
+    except Exception as e:
+        print('pantry_match error:', str(e))
+        import traceback; traceback.print_exc()
+        return jsonify({"error": str(e)}), 500
+
 @app.route('/api/voice/stt', methods=['POST'])
 @app.route('/api/stt', methods=['POST'])
 def stt_local():
@@ -976,6 +1115,83 @@ def voice_how_much():
     })
 
 # Conversational cooking: interactive phases
+@app.route('/api/admin/recipes/search-cook', methods=['POST'])
+def admin_search_cook():
+    """Search recipes using cook.py fuzzy matching for admin"""
+    try:
+        if not COOK_AVAILABLE:
+            return jsonify({"error": "Cook module not available"}), 500
+
+        data = request.get_json() or {}
+        query = (data.get("query") or "").strip()
+        if not query:
+            return jsonify({"error": "Query required"}), 400
+
+        # Use cook.py's fuzzy search (returns either single recipe or disambiguate list)
+        result = find_best_recipe(query, min_confidence=0.25, disambiguate_top_k=5)
+
+        if result is None:
+            return jsonify({
+                "found": False,
+                "options": [],
+                "message": "No matches found. Try a more specific name."
+            }), 404
+
+        # If result has "_disambiguate", return the options
+        if "_disambiguate" in result:
+            options = []
+            for opt in result["_disambiguate"]:
+                # Get full recipe data from CSV for each option
+                recipe_name = opt.get("name", "")
+                csv_data = _csv_exact_lookup(_admin_csv_path(), recipe_name.lower()) or \
+                          _csv_exact_lookup(_base_csv_path(), recipe_name.lower())
+
+                if csv_data:
+                    options.append({
+                        "name": recipe_name,
+                        "score": opt.get("score", 0),
+                        "index": opt.get("index", 0),
+                        "ingredients": csv_data.get("ingredients", ""),
+                        "instructions": csv_data.get("instructions", "")
+                    })
+
+            return jsonify({
+                "found": False,
+                "disambiguate": True,
+                "options": options,
+                "message": f"Found {len(options)} close matches. Pick one:"
+            })
+
+        # Single confident match
+        recipe_name = result.get("name", "")
+        csv_data = _csv_exact_lookup(_admin_csv_path(), recipe_name.lower()) or \
+                  _csv_exact_lookup(_base_csv_path(), recipe_name.lower())
+
+        if csv_data:
+            return jsonify({
+                "found": True,
+                "disambiguate": False,
+                "options": [{
+                    "name": csv_data.get("name", ""),
+                    "score": 1.0,
+                    "ingredients": csv_data.get("ingredients", ""),
+                    "instructions": csv_data.get("instructions", "")
+                }],
+                "message": "Found exact match"
+            })
+        else:
+            return jsonify({
+                "found": False,
+                "options": [],
+                "message": "Match found but not in CSV"
+            }), 404
+
+    except Exception as e:
+        print("Cook search error:", str(e))
+        import traceback
+        traceback.print_exc()
+        return jsonify({"error": str(e)}), 500
+
 @app.route('/api/recipes/csv/search', methods=['POST'])
 def search_recipe_csv():
     try:

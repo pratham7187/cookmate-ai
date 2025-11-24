@@ -168,12 +168,13 @@ class PantryManager {
         return;
       }
 
-      const res = await fetch(`${API}/api/pantry/match-recipes?user=${encodeURIComponent(state.currentUser.email)}`, {
+      const res = await fetch(`${API}/api/pantry/match?user=${encodeURIComponent(state.currentUser.email)}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          pantryItems: ingredients,
-          matchThreshold: 50
+          ingredients: ingredients,
+          threshold: 0.7,
+          top_n: 5
         })
       });
 
@@ -184,21 +185,42 @@ class PantryManager {
       }
 
       const data = await res.json();
-      let recipes = data.matches || [];
+      let matches = data.matches || [];
 
       // Filter out previously removed recipes
       try {
         const removedKey = `removed-recipes-${state.currentUser?.email}`;
         const removed = JSON.parse(localStorage.getItem(removedKey) || '[]');
-        recipes = recipes.filter(r => !removed.includes(r.name));
+        matches = matches.filter(m => !removed.includes(m.name));
       } catch (e) {
         console.error('Error filtering removed recipes:', e);
       }
 
+      // Transform server matches into UI-friendly objects
+      const recipes = matches.map(m => {
+        const total = m.ingredient_count || (m.missing ? m.missing.length + Math.max(1, Math.round((m.score || 0) * (m.missing.length + 1))) : 0);
+        const matched = Math.round((m.score || 0) * total);
+        const matchPercentage = Math.round((m.score || 0) * 100);
+        return {
+          id: to_recipe_id(m.name || ''),
+          name: m.name || '',
+          matchPercentage: matchPercentage,
+          matchedIngredients: matched,
+          totalIngredients: total,
+          missingIngredients: m.missing || [],
+          substitutions: m.substitutions || {},
+          score: m.score || 0
+        };
+      });
+
       this.matchedRecipes = recipes;
 
       if (this.matchedRecipes.length === 0) {
-        this.showNotification('No recipes found. Try generating one with AI!');
+        if (data && data.use_gemini) {
+          this.showNotification('No confident matches — try generating with AI (Gemini)');
+        } else {
+          this.showNotification('No recipes found. Try adding more ingredients or generate a recipe with AI!');
+        }
       } else {
         this.showNotification(`Found ${this.matchedRecipes.length} matching recipes!`);
       }

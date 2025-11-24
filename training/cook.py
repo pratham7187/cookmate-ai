@@ -9,11 +9,12 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
 
-# -----------------------------
-# Config
-# -----------------------------
-DATA_PATH = "IndianRecipes_English.csv"  # adjust if needed
-ADMIN_PATH = "adminrecipe.csv"          # optional admin overrides
+# Get the directory where this script is located
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# Config - use absolute paths based on script location
+DATA_PATH = os.path.join(_SCRIPT_DIR, "IndianRecipes_English.csv")
+ADMIN_PATH = os.path.join(_SCRIPT_DIR, "adminrecipe.csv")
 MIN_CONFIDENCE = 0.25        # minimum score to accept best match
 DISAMBIGUATE_TOP_K = 5       # how many options to show if unsure
 

@@ -8,6 +8,7 @@ const state = {
   allRecipes: [],
   selectedRecipe: null,
   adminDishes: [],
+  adminSearchOptions: [],
   voiceMode: { active: false, ctx: null, mediaRecorder: null },
   recipeSubstitutions: {},
   appliedSubstitutions: {},
@@ -504,7 +505,7 @@ function renderRecipeDetail(r) {
       <img src="${getImgSrc(r)}" alt="${escapeHtml(r.name)}" class="detail-img"/>
       <div>
         <h2 style="margin:0 0 4px">${escapeHtml(r.name)}</h2>
-        <div class="muted">Cuisine: ${escapeHtml(r.cuisine||'')} · Time: ${escapeHtml(r.time||'')}</div>
+        <div class="muted">Cuisine: ${escapeHtml(r.cuisine||'')}</div>
 
         <div class="card serving-control" style="margin-top:12px;padding:12px">
           <div style="margin-bottom:12px">
@@ -2047,45 +2048,135 @@ async function adminSearchCSV() {
   if (!resultDiv) return;
 
   resultDiv.classList.add('hidden');
-  resultDiv.innerHTML = '<div class="muted">Searching CSV...</div>';
+  resultDiv.innerHTML = '<div class="muted">🔍 Searching with cook.py...</div>';
   resultDiv.classList.remove('hidden');
 
   try {
-    const res = await fetch(`${API}/api/recipes/csv/search`, {
+    const res = await fetch(`${API}/api/admin/recipes/search-cook`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: dishName })
+      body: JSON.stringify({ query: dishName })
     });
 
     const data = await res.json();
 
-    if (!res.ok || !data.found) {
-      resultDiv.innerHTML = `<div style="color: #dc2626;">❌ Exact match not found. You can generate with Gemini.</div>`;
+    if (!res.ok || !data.found && !data.disambiguate) {
+      resultDiv.innerHTML = `
+        <div style="color: #dc2626;">
+          ❌ No matches found for "${escapeHtml(dishName)}".
+          <br><button class="btn alt" onclick="adminGenerateWithGemini()">Use Gemini instead</button>
+        </div>
+      `;
       return;
     }
 
-    const recipe = data.recipes[0];
-    state.adminPreview = { ...recipe, photo: '' };
-    resultDiv.innerHTML = `
-      <h5>✓ Found: ${escapeHtml(recipe.name)}</h5>
-      <div class="admin-result-item">
-        <div class="admin-result-label">Ingredients:</div>
-        <div class="admin-result-value">${escapeHtml(recipe.ingredients)}</div>
-      </div>
-      <div class="admin-result-item">
-        <div class="admin-result-label">Instructions:</div>
-        <div class="admin-result-value">${escapeHtml(recipe.instructions)}</div>
-      </div>
-      <div style="margin-top:8px">
-        <button class="btn" id="adminAddToSiteBtn">Add to Site (no CSV change)</button>
-      </div>
-    `;
-    // attach handler
-    on(qs('#adminAddToSiteBtn'), 'click', () => adminPublishCSV(recipe));
+    // If single exact match
+    if (data.found && !data.disambiguate) {
+      const recipe = data.options[0];
+      state.adminPreview = { ...recipe, photo: '' };
+      resultDiv.innerHTML = `
+        <h5>✅ Found: ${escapeHtml(recipe.name)}</h5>
+        <div style="color: #666; font-size: 0.9em; margin-bottom: 12px;">
+          (Matched by cook.py AI search)
+        </div>
+        <div class="admin-result-item">
+          <div class="admin-result-label">Ingredients:</div>
+          <div class="admin-result-value">${escapeHtml(recipe.ingredients)}</div>
+        </div>
+        <div class="admin-result-item">
+          <div class="admin-result-label">Instructions:</div>
+          <div class="admin-result-value">${escapeHtml(recipe.instructions)}</div>
+        </div>
+        <div style="margin-top:8px">
+          <button class="btn" id="adminAddToSiteBtn">Add to Site</button>
+          <button class="btn alt" onclick="adminSearchCSV()">Search again</button>
+        </div>
+      `;
+      on(qs('#adminAddToSiteBtn'), 'click', () => adminPublishCSV(recipe));
+      return;
+    }
+
+    // Multiple close matches - show like CLI
+    if (data.disambiguate && data.options && data.options.length > 0) {
+      // Store options in state for later retrieval
+      state.adminSearchOptions = data.options;
+
+      let optionsHtml = `
+        <h5>🔎 Multiple close matches — pick one:</h5>
+        <div style="margin-top: 12px;">
+      `;
+
+      data.options.forEach((opt, idx) => {
+        optionsHtml += `
+          <div style="padding: 12px; margin-bottom: 8px; border: 1px solid #ddd; border-radius: 6px; cursor: pointer; background: #f9f9f9; transition: all 0.2s;"
+               onmouseover="this.style.backgroundColor='#f0f0f0'; this.style.borderColor='#999';"
+               onmouseout="this.style.backgroundColor='#f9f9f9'; this.style.borderColor='#ddd';"
+               onclick="adminSelectRecipe(${idx})">
+            <div style="font-weight: bold; margin-bottom: 4px;">
+              ${idx + 1}. ${escapeHtml(opt.name)}
+            </div>
+            <div style="font-size: 0.85em; color: #666;">
+              Score: ${(opt.score * 100).toFixed(1)}%
+            </div>
+          </div>
+        `;
+      });
+
+      optionsHtml += `
+        </div>
+        <div style="margin-top: 16px; color: #666; font-size: 0.9em;">
+          Or <button class="btn alt" onclick="adminGenerateWithGemini()">generate with Gemini</button> if none match
+        </div>
+      `;
+
+      resultDiv.innerHTML = optionsHtml;
+      return;
+    }
+
   } catch (e) {
-    console.error('CSV search error:', e);
-    resultDiv.innerHTML = '<div style="color: #dc2626;">Error searching CSV</div>';
+    console.error('Cook search error:', e);
+    resultDiv.innerHTML = '<div style="color: #dc2626;">Error searching recipes: ' + escapeHtml(e.message) + '</div>';
   }
+}
+
+function adminSelectRecipe(idx) {
+  // User picked a recipe from the options list
+  if (!state.adminSearchOptions || idx < 0 || idx >= state.adminSearchOptions.length) {
+    alert('Invalid selection');
+    return;
+  }
+
+  const recipe = state.adminSearchOptions[idx];
+  if (!recipe || !recipe.name) {
+    alert('Invalid recipe');
+    return;
+  }
+
+  state.adminPreview = { ...recipe, photo: '' };
+
+  const resultDiv = qs('#adminSearchResult');
+  if (!resultDiv) return;
+
+  resultDiv.innerHTML = `
+    <h5>✅ Selected: ${escapeHtml(recipe.name)}</h5>
+    <div style="color: #666; font-size: 0.9em; margin-bottom: 12px;">
+      (Match #${idx + 1} with ${(recipe.score * 100).toFixed(1)}% confidence)
+    </div>
+    <div class="admin-result-item">
+      <div class="admin-result-label">Ingredients:</div>
+      <div class="admin-result-value">${escapeHtml(recipe.ingredients)}</div>
+    </div>
+    <div class="admin-result-item">
+      <div class="admin-result-label">Instructions:</div>
+      <div class="admin-result-value">${escapeHtml(recipe.instructions)}</div>
+    </div>
+    <div style="margin-top:8px">
+      <button class="btn" id="adminAddToSiteBtn">Add to Site</button>
+      <button class="btn alt" onclick="adminSearchCSV()">Search again</button>
+    </div>
+  `;
+
+  on(qs('#adminAddToSiteBtn'), 'click', () => adminPublishCSV(recipe));
 }
 
 async function adminUploadDish() {
