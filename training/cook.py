@@ -23,7 +23,7 @@ DISAMBIGUATE_TOP_K = 5       # how many options to show if unsure
 # Load Dataset
 # -----------------------------
 if not os.path.exists(DATA_PATH):
-    print(f"❌ Dataset not found: {DATA_PATH}\nPlace the CSV next to cook.py or update DATA_PATH.")
+    print(f" Dataset not found: {DATA_PATH}\nPlace the CSV next to cook.py or update DATA_PATH.")
     sys.exit(1)
 
 base = pd.read_csv(DATA_PATH, encoding="utf-8")

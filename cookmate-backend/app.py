@@ -1,4 +1,17 @@
-import os, io, re, datetime, tempfile, asyncio, shutil, csv, base64, json
+import os
+import io
+import os
+import re
+import datetime
+import tempfile
+import asyncio
+import shutil
+import csv
+import base64
+import json
+import sys
+import secrets
+
 from flask import Flask, jsonify, request, send_from_directory, render_template, send_file
 from flask_cors import CORS
 from pymongo import MongoClient
@@ -7,14 +20,8 @@ from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
 import requests
 from dotenv import load_dotenv
-load_dotenv()
 
-import os
-import csv
-import re
-import json
-import datetime
-import sys
+load_dotenv()
 
 # Add training folder to path so we can import cook.py
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'training'))
@@ -33,19 +40,24 @@ except ImportError as e:
 # Templates/static
 TEMPLATE_DIR = "Templates" if os.path.exists("Templates") else "."
 app = Flask(__name__, static_folder='static', template_folder=TEMPLATE_DIR)
-CORS(app)
+
+# Configure CORS with allowed origins
+ALLOWED_ORIGINS = os.getenv('ALLOWED_ORIGINS', 'http://localhost:5000,http://localhost:3000,https://*.builder.io').split(',')
+CORS(app, origins=ALLOWED_ORIGINS, supports_credentials=True)
 
 @app.after_request
 def allow_iframe(resp):
-    # Allow Builder to iframe your app
+    # Allow Builder to iframe your app and set secure CORS headers
     resp.headers["Content-Security-Policy"] = (
         "frame-ancestors 'self' http://localhost:* http://127.0.0.1:* https://*.builder.io"
     )
     # Don't set X-Frame-Options; CSP frame-ancestors is the modern way
     if "X-Frame-Options" in resp.headers:
         del resp.headers["X-Frame-Options"]
-    # CORS isn't required for iframes, but keep it permissive if you like
-    resp.headers["Access-Control-Allow-Origin"] = "*"
+    # Set CORS origin from request if it's in allowed list
+    origin = request.headers.get('Origin')
+    if origin and any(origin.startswith(allowed.replace('*', '')) for allowed in ALLOWED_ORIGINS):
+        resp.headers["Access-Control-Allow-Origin"] = origin
     return resp
 
 
@@ -73,18 +85,24 @@ os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 def allowed_file(filename):
     return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
 
-# Ensure a default admin user exists (email from ADMIN_EMAIL, password from DEFAULT_ADMIN_PASS or 'admin123')
+# Ensure a default admin user exists during development (only if ENABLE_ADMIN_SEED is true)
 try:
-    DEFAULT_ADMIN_EMAIL = ADMIN_EMAIL
-    DEFAULT_ADMIN_PASS = os.getenv('DEFAULT_ADMIN_PASS', 'admin123')
-    # Upsert the admin user to ensure known credentials during development
-    hashed = generate_password_hash(DEFAULT_ADMIN_PASS)
-    users_collection.update_one(
-        {"email": DEFAULT_ADMIN_EMAIL},
-        {"$set": {"email": DEFAULT_ADMIN_EMAIL, "password": hashed, "isAdmin": True, "created_at": datetime.datetime.now(datetime.timezone.utc)}},
-        upsert=True
-    )
-    print(f"Ensured default admin user: {DEFAULT_ADMIN_EMAIL}")
+    ENABLE_ADMIN_SEED = os.getenv('ENABLE_ADMIN_SEED', 'false').lower() == 'true'
+    if ENABLE_ADMIN_SEED:
+        DEFAULT_ADMIN_EMAIL = ADMIN_EMAIL
+        DEFAULT_ADMIN_PASS = os.getenv('DEFAULT_ADMIN_PASS')
+        if not DEFAULT_ADMIN_PASS:
+            raise ValueError('DEFAULT_ADMIN_PASS environment variable is required when ENABLE_ADMIN_SEED=true')
+        # Upsert the admin user to ensure known credentials during development
+        hashed = generate_password_hash(DEFAULT_ADMIN_PASS)
+        users_collection.update_one(
+            {"email": DEFAULT_ADMIN_EMAIL},
+            {"$set": {"email": DEFAULT_ADMIN_EMAIL, "password": hashed, "isAdmin": True, "created_at": datetime.datetime.now(datetime.timezone.utc)}},
+            upsert=True
+        )
+        print(f"Ensured default admin user: {DEFAULT_ADMIN_EMAIL}")
+    else:
+        print('Admin seed disabled. Set ENABLE_ADMIN_SEED=true to enable.')
 except Exception as _e:
     # If DB not available at import time, skip seeding; it will be harmless
     print('Admin seed skipped or failed:', str(_e))
@@ -96,6 +114,26 @@ def serve_static(filename): return send_from_directory('static', filename)
 def serve_recipe_image(filename): return send_from_directory('static/images', filename)
 @app.route('/static/uploads/<path:filename>')
 def serve_upload(filename): return send_from_directory(UPLOAD_FOLDER, filename)
+
+# Health Check
+@app.route('/api/health', methods=['GET'])
+def health_check():
+    """Check the health of the application and its dependencies."""
+    try:
+        # Try to ping MongoDB
+        db.command('ping')
+        return jsonify({
+            "status": "healthy",
+            "mongodb": "connected",
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()
+        }), 200
+    except Exception as e:
+        return jsonify({
+            "status": "unhealthy",
+            "mongodb": "disconnected",
+            "error": str(e),
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()
+        }), 503
 
 # Pages
 @app.route('/')
@@ -1734,7 +1772,8 @@ def auth_login():
         print('auth_login returning invalid credentials')
         return jsonify({"success":False,"error":"Invalid credentials"}), 401
 
-    token=generate_password_hash(f"{email}{datetime.datetime.now(datetime.timezone.utc)}")
+    # Generate a secure random token
+    token = secrets.token_urlsafe(32)
     users_collection.update_one({"_id":user["_id"]},{"$set":{"session_token":token,"last_login":datetime.datetime.now(datetime.timezone.utc)}})
     print('auth_login success for', email)
     return jsonify({"success":True,"token":token,"user":{"email":user.get('email'),"isAdmin": user.get("isAdmin", False)}})
@@ -2285,4 +2324,12 @@ def admin_recipe_approve():
 if __name__ == '__main__':
     os.makedirs('static/images', exist_ok=True)
     print("Templates:", os.path.abspath(app.template_folder))
-    app.run(debug=True, port=5000)
+
+    # Read debug mode from environment variable (default to False for security)
+    debug_mode = os.getenv('FLASK_DEBUG', 'false').lower() == 'true'
+    port = int(os.getenv('PORT', 5000))
+
+    if debug_mode:
+        print('⚠️  WARNING: Debug mode is ENABLED. Do NOT use in production.')
+
+    app.run(debug=debug_mode, port=port)

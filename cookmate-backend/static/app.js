@@ -372,10 +372,11 @@ async function adminRemoveDish(name) {
 }
 
 function getImgSrc(r) {
-  if (!r) return `${API}/static/images/default-recipe.jpg`;
+  const defaultImg = `${API}/static/images/Masala_Dosa.jpg`;
+  if (!r) return defaultImg;
   if (r.img) return r.img.startsWith('/') ? `${API}${r.img}` : `${API}/static/images/${r.img}`;
   if (r.photo) return r.photo.startsWith('/') ? `${API}${r.photo}` : `${API}/static/uploads/${r.photo}`;
-  return `${API}/static/images/default-recipe.jpg`;
+  return defaultImg;
 }
 
 // Render
