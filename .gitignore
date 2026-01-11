@@ -52,3 +52,5 @@ cookmate-backend/static/uploads/
 *.wav
 *.mp3
 *.webm
+
+.config/

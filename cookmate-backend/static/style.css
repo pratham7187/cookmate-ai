@@ -26,13 +26,23 @@ body{
 
 /* ===== Top bar ===== */
 .logo-bar{
-  display:flex;align-items:center;
+  display:flex;align-items:center;justify-content:space-between;
   background: linear-gradient(90deg, var(--accent), #10b981);
-  padding: 12px 0; color:#fff; position:sticky; top:0; z-index:50;
+  padding: 12px 20px; color:#fff; position:sticky; top:0; z-index:50;
   box-shadow: 0 4px 16px rgba(15, 118, 110, 0.15);
+  width:100%;
 }
-.logo{display:flex;align-items:center;gap:12px;font-weight:700;flex-shrink:0}
-.logo-img{height:40px;width:40px;object-fit:contain;flex-shrink:0}
+
+/* Handle broken logo images */
+.logo-img:broken {
+  display:none;
+}
+
+.logo-img[src=""], .logo-img:not([src]) {
+  display:none;
+}
+.logo{display:flex;align-items:center;gap:12px;font-weight:700;flex-shrink:0;font-size:16px;color:#fff;text-decoration:none}
+.logo-img{height:40px;width:40px;object-fit:contain;flex-shrink:0;background:#fff;border-radius:6px;padding:2px;display:block}
 .nav{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-left:auto}
 .nav-link{background:#fff;border:1.5px solid #e2e8f0;color:#0f172a;text-decoration:none;padding:8px 12px;border-radius:8px}
 .nav-link.active{background:#10b981;border-color:#10b981;color:#fff}
@@ -91,9 +101,9 @@ small{font-size:12px;color:var(--muted)}
 .grid{display:grid;grid-template-columns: repeat(auto-fill, minmax(240px,1fr)); gap:16px; margin-top:12px}
 .recipe-card{border-radius:12px;overflow:hidden;background:#fff;cursor:pointer;transition:.3s;box-shadow:0 2px 8px rgba(0,0,0,.08);display:flex;flex-direction:column}
 .recipe-card:hover{transform:translateY(-4px);box-shadow:0 8px 24px rgba(0,0,0,.12)}
-.recipe-card img{width:100%;height:180px;object-fit:cover;background:#f8fafc}
-.recipe-img{width:100%;height:180px;background-size:cover;background-position:center;background-repeat:no-repeat}
-.recipe-info{padding:14px;flex:1;display:flex;flex-direction:column;justify-content:space-between}
+.recipe-card img{width:100%;height:180px;object-fit:cover;background:#f8fafc;display:block;flex-shrink:0}
+.recipe-img{width:100%;height:180px;background-size:cover;background-position:center;background-repeat:no-repeat;flex-shrink:0}
+.recipe-info{padding:12px 14px;display:flex;flex-direction:column;justify-content:flex-start}
 .recipe-title{font-weight:600;color:var(--accent);margin:0 0 6px;font-size:16px}
 .recipe-meta{display:flex;gap:8px;align-items:center;color:var(--muted);font-size:13px}
 .pill{font-size:12px;padding:2px 8px;border-radius:999px;background:#f1f5f9;color:var(--muted);border:1px solid #e2e8f0}

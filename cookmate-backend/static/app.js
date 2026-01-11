@@ -340,6 +340,8 @@ function renderAdminDishes() {
     </div>
   `).join('');
 
+  attachImageErrorHandlers();
+
   // attach delete handlers
   qsa('.btn-delete').forEach(btn => {
     btn.addEventListener('click', async (e) => {
@@ -379,6 +381,15 @@ function getImgSrc(r) {
   return defaultImg;
 }
 
+// Add onerror handler to recipe card images after rendering
+function attachImageErrorHandlers() {
+  document.querySelectorAll('.recipe-card img, .detail-img').forEach(img => {
+    img.onerror = function() {
+      this.src = `${API}/static/images/Masala_Dosa.jpg`;
+    };
+  });
+}
+
 // Render
 function renderHome() {
   const grid = qs('#featuredGrid');
@@ -404,6 +415,7 @@ function renderHome() {
             </div>
           </div>
         `).join('');
+        attachImageErrorHandlers();
       } else {
         // Fallback to admin dishes if no rated recipes yet
         const items = state.adminDishes.slice(0, 8);
@@ -417,6 +429,7 @@ function renderHome() {
             </div>
           </div>
         `).join('');
+        attachImageErrorHandlers();
       }
     } catch (e) {
       console.error('Error loading top-rated recipes', e);
@@ -432,6 +445,7 @@ function renderHome() {
           </div>
         </div>
       `).join('');
+      attachImageErrorHandlers();
     }
   })();
 }
@@ -488,6 +502,7 @@ function renderRecipes() {
       </div>
     </div>
   `).join('');
+  attachImageErrorHandlers();
 }
 
 function renderRecipeDetail(r) {
@@ -502,6 +517,20 @@ function renderRecipeDetail(r) {
   const steps = (r.steps||[]).map((s,i)=>`<div class="step" data-step="${i}"><div class="step-content">Step ${i+1}. ${escapeHtml(s)}</div><button class="btn btn-small done-step" data-step="${i}" aria-label="Done step ${i+1}">Done</button></div>`).join('');
 
   wrap.innerHTML = `
+    <div class="card" style="margin-bottom:16px;padding:12px;background:#e8f5e9;border:1px solid #81c784">
+      <div class="row" style="justify-content:space-between;align-items:center;gap:12px">
+        <div>
+          <strong style="color:#2e7d32">🎤 Voice Mode</strong>
+          <div class="muted" style="font-size:12px;margin-top:4px">Click Start to begin voice-guided cooking</div>
+        </div>
+        <div id="voice-status" class="muted" style="min-width:120px;text-align:right;padding:6px 8px;background:#fff;border-radius:6px">Idle</div>
+      </div>
+      <div class="row" style="margin-top:12px;gap:8px">
+        <button class="btn" id="startVoice" style="flex:1">▶ Start Voice Mode</button>
+        <button class="btn alt" id="stopVoice" style="flex:1">■ Stop</button>
+      </div>
+    </div>
+
     <div class="recipe-hero">
       <img src="${getImgSrc(r)}" alt="${escapeHtml(r.name)}" class="detail-img"/>
       <div>
@@ -531,17 +560,6 @@ function renderRecipeDetail(r) {
         <h4 style="margin-top:16px">Steps</h4>
         <div id="stepsBox" class="grid" style="grid-template-columns:1fr">${steps || '<div class="muted">No steps</div>'}</div>
 
-        <div class="card" style="margin-top:12px">
-          <div class="row" style="justify-content:space-between">
-            <strong>Voice Mode (local STT/TTS)</strong>
-            <div id="voice-status" class="muted">Idle</div>
-          </div>
-          <div class="row" style="margin-top:8px">
-            <button class="btn" id="startVoice">Start</button>
-            <button class="btn alt" id="stopVoice">Stop</button>
-          </div>
-          <div class="muted" style="margin-top:6px">Say the commands naturally, e.g., "when you're ready, start", "please repeat the previous step", or "how much salt should I add for this serving".</div>
-        </div>
 
         <div class="card" id="feedbackCard" style="margin-top:12px">
           <h4 style="margin-top:0">Cooking Feedback (optional)</h4>
@@ -587,6 +605,8 @@ function renderRecipeDetail(r) {
       </div>
     </div>
   `;
+
+  attachImageErrorHandlers();
 
   loadSubstitutions(r);
 
@@ -1053,32 +1073,64 @@ async function startVoiceMode() {
   }
 }
 function stopVoiceMode() {
-  // Deactivate voice mode and stop recognizer/recorders
-  state.voiceMode.active = false; setVoiceStatus('Stopped');
+  // Immediately stop all voice activities
+  console.log('Stopping voice mode...');
+  state.voiceMode.active = false;
+
+  // Stop speech synthesis immediately
+  try {
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.pause();
+  } catch(e){}
+
+  // Stop recognition immediately
   try { stopCommandRecognition(); } catch(e){}
+
+  // Stop media recorder immediately
   if (state.voiceMode.mediaRecorder && state.voiceMode.mediaRecorder.state !== 'inactive') {
     try { state.voiceMode.mediaRecorder.stop(); } catch (e) { console.error('Failed to stop mediaRecorder', e); }
   }
 
-  // If TTS audio is playing, pause it and trigger its error handler to ensure speakText resolves
+  // Pause and clear TTS audio immediately
   try {
     const a = state.voiceMode.currentAudio;
     if (a) {
       try { a.pause(); } catch(e){}
+      try { a.currentTime = 0; } catch(e){}
       try { a.dispatchEvent(new Event('error')); } catch(e){}
       try { URL.revokeObjectURL(a.src); } catch(e){}
       state.voiceMode.currentAudio = null;
     }
   } catch (e) { console.error('Error stopping TTS audio', e); }
 
-  // Clear waiting flags so voice handler stops prompting
+  // Clear all waiting/processing flags immediately
   state.voiceMode.waitingForConfirmation = false;
   state.voiceMode.waitingForCookingConfirmation = false;
   state.waitingForStepsReadout = false;
   state.voiceMode.recognitionActive = false;
+
   setVoiceStatus('Idle');
+  console.log('Voice mode stopped completely');
 }
-function setVoiceStatus(t){ const el=qs('#voice-status'); if (el) el.textContent=t; }
+function setVoiceStatus(t){
+  const el=qs('#voice-status');
+  if (el) el.textContent=t;
+  const startBtn = qs('#startVoice');
+  const stopBtn = qs('#stopVoice');
+  if (state.voiceMode.active) {
+    if (startBtn) {
+      startBtn.textContent = '🔴 Recording...';
+      startBtn.disabled = true;
+    }
+    if (stopBtn) stopBtn.disabled = false;
+  } else {
+    if (startBtn) {
+      startBtn.textContent = '▶ Start Voice Mode';
+      startBtn.disabled = false;
+    }
+    if (stopBtn) stopBtn.disabled = true;
+  }
+}
 
 function supportsWebSpeech() {
   return ('webkitSpeechRecognition' in window) || ('SpeechRecognition' in window);
@@ -1295,7 +1347,20 @@ function startCommandRecognition() {
           // final result: handle full phrase
           if (combined) {
             console.debug('STT final transcript:', combined);
-            await handleVoiceCommand(combined);
+
+            // Check what phase we're in
+            const phase = state.voiceMode.ctx?.phase;
+            console.log('Current phase:', phase);
+
+            // For servings, ingredients_check, cooking, and feedback phases - use backend processing
+            if (phase && ['servings', 'ingredients_check', 'cooking', 'feedback', 'spice_feedback'].includes(phase)) {
+              console.log('Using backend chat for phase:', phase);
+              await handleBackendVoiceChat(combined);
+            } else {
+              // For other phases or intents, use frontend handler
+              console.log('Using frontend handler for:', combined);
+              await handleVoiceCommand(combined);
+            }
           }
           combined = '';
         } else {
@@ -1321,8 +1386,109 @@ function startCommandRecognition() {
 }
 function stopCommandRecognition() { try { state.voiceMode.recognitionActive = false; recognition && recognition.stop(); } catch {} }
 
+// Handle backend voice chat for phase-driven interactions (servings, ingredients, cooking, feedback)
+async function handleBackendVoiceChat(userText) {
+  if (!state.voiceMode.active) {
+    console.log('Voice mode not active, ignoring backend chat');
+    return;
+  }
+
+  const recipeId = state.selectedRecipe?.id || state.voiceMode?.currentRecipeId || '';
+  console.log('=== Backend Voice Chat ===');
+  console.log('Recipe ID:', recipeId);
+  console.log('Current phase:', state.voiceMode.ctx?.phase);
+  console.log('User text:', userText);
+  console.log('Current context:', state.voiceMode.ctx);
+
+  try {
+    const res = await fetch(`${API}/api/voice/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        recipeId,
+        turn: userText,
+        context: state.voiceMode.ctx || {},
+        user: state.currentUser?.email || ''
+      })
+    });
+
+    if (!res.ok) {
+      console.error('Backend response not ok:', res.status);
+      return;
+    }
+
+    const data = await res.json();
+    console.log('Backend response received:');
+    console.log('  New phase:', data.context?.phase);
+    console.log('  Servings:', data.context?.servings);
+    console.log('  Reply:', data.reply);
+    console.log('  Full context:', data.context);
+
+    // Update context with backend response
+    updateVoiceCtx(data.context || {});
+    console.log('Voice context updated to:', state.voiceMode.ctx);
+
+    // Render scaled ingredients if they were returned from backend (voice servings selection)
+    if (data.context?.scaled_ingredients && data.context?.scaled_ingredients.length > 0) {
+      const servings = data.context.servings;
+      const scaledIng = data.context.scaled_ingredients;
+
+      // Render scaled ingredients like applyServingsValue does
+      const items = scaledIng.map((ing, idx) => {
+        return `<div class="scaled-ingredient-card" data-idx="${idx}" data-type="ingredient"><div class="ingredient-quantity"><input type="text" class="ingredient-qty-input" value="${escapeHtml(String(ing.qty))}" placeholder="qty"/> <input type="text" class="ingredient-unit-input" value="${escapeHtml(ing.unit||'')}" placeholder="unit" style="width:70px"/></div><div class="ingredient-name"><strong>${escapeHtml(ing.name)}</strong></div></div>`;
+      }).join('');
+
+      const scaledHtml = `<div style="margin-top:8px"><h5 style="margin:0 0 8px">For ${servings} servings:</h5><div class="scaled-ingredients-grid">${items}</div><div style="margin-top:12px;display:flex;gap:8px"><button class="btn" id="readIngredientsBtn">Read Ingredients</button><button class="btn alt" id="readyToCookBtn">Ready to Cook?</button></div></div>`;
+      qs('#scaledIngredients').innerHTML = scaledHtml;
+
+      // Attach listeners
+      on(qs('#readIngredientsBtn'), 'click', () => readScaledIngredients(servings));
+      on(qs('#readyToCookBtn'), 'click', confirmAndStartCooking);
+
+      // Attach ingredient edit listeners
+      qsa('.ingredient-qty-input, .ingredient-unit-input').forEach(input => {
+        input.addEventListener('change', () => {
+          state.ingredientsManuallyEdited = true;
+        });
+      });
+
+      // Update state with scaled ingredients
+      state.scaledIngredients = scaledIng;
+
+      // Scroll into view
+      const el = qs('#scaledIngredients');
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+
+    // Handle the reply
+    if (data.reply) {
+      let reply = data.reply;
+      // Extract only first step if in cooking phase with multiple steps
+      if (state.voiceMode.ctx?.phase === 'cooking' && isMultiStep(reply)) {
+        reply = extractFirstStep(reply);
+      }
+      await speakText(reply);
+
+      // Set waiting flag if expecting confirmation
+      if (state.voiceMode.ctx?.phase === 'cooking') {
+        state.voiceMode.waitingForConfirmation = true;
+        setVoiceStatus('Waiting for confirmation...');
+      }
+    }
+  } catch (e) {
+    console.error('Backend voice chat error:', e);
+    await speakText('Sorry, I encountered an error. Please try again.');
+  }
+}
+
 async function handleVoiceCommand(phraseRaw) {
   if (!state.voiceMode.active) return;
+  // Check if voice mode is still active - if user clicked stop, return immediately
+  if (!state.voiceMode.active) {
+    console.log('Voice mode not active, ignoring command');
+    return;
+  }
+
   // normalize and improve recognition handling
   let phrase = (phraseRaw || '').toLowerCase();
   // helper: convert common number words to digits to handle 'four' and similar
@@ -1376,13 +1542,26 @@ async function handleVoiceCommand(phraseRaw) {
     }
   }
 
-  // Quick detection: servings like "for 4 servings" or standalone number
+  // Quick detection: servings like "for 4 servings", "for three", or standalone number/word
+  // This now matches both digit numbers and words (after normalizeNumberWords converted them)
   const servingsMatch = phrase.match(/(?:for\s+)?(\d{1,2})\s*(?:servings?|people|persons|guests)?/);
   if (servingsMatch) {
     const n = parseInt(servingsMatch[1], 10);
-    if (!isNaN(n)) {
+    if (!isNaN(n) && n >= 1 && n <= 10) {
+      console.log('Detected serving size:', n);
       await applyServingsValue(n);
       // applyServingsValue will automatically read ingredients if in voice mode
+      return;
+    }
+  }
+
+  // Also try matching just a number at the beginning or after "for"
+  const simpleNum = phrase.match(/^\s*(\d{1,2})\s*$|for\s+(\d{1,2})\s*$/);
+  if (simpleNum) {
+    const n = parseInt(simpleNum[1] || simpleNum[2], 10);
+    if (!isNaN(n) && n >= 1 && n <= 10) {
+      console.log('Detected serving size (simple match):', n);
+      await applyServingsValue(n);
       return;
     }
   }
@@ -1785,40 +1964,74 @@ async function speakText(text) {
     // stop any active media recorder (recorder fallback)
     try { if (state.voiceMode.mediaRecorder && state.voiceMode.mediaRecorder.state !== 'inactive') state.voiceMode.mediaRecorder.stop(); } catch (e) { console.error('Failed to stop mediaRecorder before TTS', e); }
 
-    const ttsRes = await fetch(`${API}/api/voice/tts`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
-    if (!ttsRes.ok) return;
-    const audioBuf = await ttsRes.arrayBuffer();
-    const ablob = new Blob([audioBuf], { type: 'audio/mpeg' });
-    const url = URL.createObjectURL(ablob);
-
-    // stop any existing audio
+    let audioPlayed = false;
+    // Try server TTS first with fallback
     try {
-      if (state.voiceMode.currentAudio) {
-        try { state.voiceMode.currentAudio.pause(); } catch {}
-        try { URL.revokeObjectURL(state.voiceMode.currentAudio.src); } catch {}
-        state.voiceMode.currentAudio = null;
+      const ttsRes = await fetch(`${API}/api/voice/tts`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+      if (ttsRes.ok) {
+        const audioBuf = await ttsRes.arrayBuffer();
+        const ablob = new Blob([audioBuf], { type: 'audio/mpeg' });
+        const url = URL.createObjectURL(ablob);
+
+        // stop any existing audio
+        try {
+          if (state.voiceMode.currentAudio) {
+            try { state.voiceMode.currentAudio.pause(); } catch {}
+            try { URL.revokeObjectURL(state.voiceMode.currentAudio.src); } catch {}
+            state.voiceMode.currentAudio = null;
+          }
+        } catch (e) {}
+
+        const audio = new Audio(url);
+        state.voiceMode.currentAudio = audio;
+        audio.preload = 'auto';
+
+        await new Promise((resolve) => {
+          const cleanup = () => {
+            try { URL.revokeObjectURL(url); } catch {}
+            state.voiceMode.currentAudio = null;
+            resolve();
+          };
+          audio.addEventListener('ended', cleanup, { once: true });
+          audio.addEventListener('error', cleanup, { once: true });
+          audio.play().catch(err => {
+            console.error('Audio play blocked, will try browser speech:', err);
+            cleanup();
+          });
+        });
+        audioPlayed = true;
+        console.debug('TTS via server succeeded');
+      } else {
+        console.warn('Server TTS returned status:', ttsRes.status);
       }
-    } catch (e) {}
+    } catch (e) {
+      console.error('Server TTS failed:', e);
+    }
 
-    const audio = new Audio(url);
-    state.voiceMode.currentAudio = audio;
-    audio.preload = 'auto';
+    // Fallback to browser's speechSynthesis if server TTS didn't work
+    if (!audioPlayed && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.rate = 0.95;
+        utterance.pitch = 1.0;
+        utterance.volume = 1.0;
+        utterance.lang = 'en-IN';
 
-    await new Promise((resolve) => {
-      const cleanup = () => {
-        try { URL.revokeObjectURL(url); } catch {}
-        state.voiceMode.currentAudio = null;
-        resolve();
-      };
-      audio.addEventListener('ended', cleanup, { once: true });
-      audio.addEventListener('error', cleanup, { once: true });
-      audio.play().catch(err => {
-        console.error('Audio play blocked or failed:', err);
-        setVoiceStatus('Tap to play response');
-        // still resolve so caller can continue
-        cleanup();
-      });
-    });
+        await new Promise((resolve) => {
+          utterance.onend = resolve;
+          utterance.onerror = (e) => {
+            console.error('Browser speech synthesis error:', e);
+            resolve();
+          };
+          window.speechSynthesis.speak(utterance);
+        });
+        console.debug('TTS via browser speechSynthesis succeeded');
+      } catch (e) {
+        console.error('Browser speech synthesis failed:', e);
+        setVoiceStatus('Voice output unavailable');
+      }
+    }
   } catch (e) {
     console.error('speakText error', e);
   } finally {
@@ -2293,8 +2506,12 @@ async function adminGenerateWithGemini() {
   if (statusDiv) { statusDiv.textContent = '⏳ Generating with Gemini...'; statusDiv.classList.remove('error','success'); }
 
   try {
+    const token = localStorage.getItem('token');
+    const headers = {'Content-Type':'application/json'};
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+
     const res = await fetch(`${API}/api/admin/recipes/preview?admin=${encodeURIComponent(state.currentUser.email)}`, {
-      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ name: dishName })
+      method: 'POST', headers, body: JSON.stringify({ name: dishName })
     });
     const data = await res.json();
     if (!res.ok) {
@@ -2326,13 +2543,12 @@ async function adminGenerateWithGemini() {
     }
 
     if (previewBox) {
-      previewBox.classList.remove('hidden');
-      previewBox.innerHTML = `<img src="${getImgSrc(preview)}" alt="${escapeHtml(preview.name)}"/>`;
+      previewBox.classList.add('hidden');
     }
 
     const approveBtn = qs('#adminApproveBtn');
     if (approveBtn) approveBtn.disabled = false;
-    if (statusDiv) { statusDiv.textContent = data.found ? 'Exact match found. You can approve to add to admin CSV.' : 'Review preview, then approve to save.'; statusDiv.classList.add('success'); }
+    if (statusDiv) { statusDiv.textContent = data.found ? 'Exact match found. You can approve to add to admin CSV.' : 'Review preview, then upload photo and approve to save.'; statusDiv.classList.add('success'); }
   } catch (e) {
     console.error('Gemini preview error', e);
     if (statusDiv) { statusDiv.textContent = '❌ Error generating preview'; statusDiv.classList.add('error'); }
@@ -2348,6 +2564,7 @@ async function adminApproveGenerated() {
   if (statusDiv) { statusDiv.textContent = '⏳ Saving...'; statusDiv.classList.remove('error','success'); }
 
   try {
+    const token = localStorage.getItem('token');
     let res;
     if (photoInput && photoInput.files && photoInput.files[0]) {
       const formData = new FormData();
@@ -2355,12 +2572,16 @@ async function adminApproveGenerated() {
       formData.append('ingredients', preview.ingredients);
       formData.append('instructions', preview.instructions);
       formData.append('photo', photoInput.files[0]);
+      const headers = {};
+      if (token) headers['Authorization'] = `Bearer ${token}`;
       res = await fetch(`${API}/api/admin/recipes/approve?admin=${encodeURIComponent(state.currentUser.email)}`, {
-        method: 'POST', body: formData
+        method: 'POST', headers, body: formData
       });
     } else {
+      const headers = { 'Content-Type':'application/json' };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
       res = await fetch(`${API}/api/admin/recipes/approve?admin=${encodeURIComponent(state.currentUser.email)}`, {
-        method: 'POST', headers: { 'Content-Type':'application/json' }, body: JSON.stringify({
+        method: 'POST', headers, body: JSON.stringify({
           name: preview.name, ingredients: preview.ingredients, instructions: preview.instructions, photo: preview.photo || ''
         })
       });

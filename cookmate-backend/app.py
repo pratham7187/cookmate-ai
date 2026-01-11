@@ -1,6 +1,5 @@
 import os
 import io
-import os
 import re
 import datetime
 import tempfile
@@ -11,6 +10,7 @@ import base64
 import json
 import sys
 import secrets
+from functools import wraps
 
 from flask import Flask, jsonify, request, send_from_directory, render_template, send_file
 from flask_cors import CORS
@@ -43,27 +43,110 @@ app = Flask(__name__, static_folder='static', template_folder=TEMPLATE_DIR)
 
 # Configure CORS with allowed origins
 ALLOWED_ORIGINS = os.getenv('ALLOWED_ORIGINS', 'http://localhost:5000,http://localhost:3000,https://*.builder.io').split(',')
-CORS(app, origins=ALLOWED_ORIGINS, supports_credentials=True)
+CORS(
+    app,
+    origins=ALLOWED_ORIGINS,
+    supports_credentials=True,
+    allow_headers=['Content-Type', 'Authorization'],
+    expose_headers=['Content-Type'],
+    methods=['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS']
+)
 
 @app.after_request
-def allow_iframe(resp):
+def apply_security_headers(resp):
+    """Apply security headers to all responses"""
     # Allow Builder to iframe your app and set secure CORS headers
     resp.headers["Content-Security-Policy"] = (
-        "frame-ancestors 'self' http://localhost:* http://127.0.0.1:* https://*.builder.io"
+        "frame-ancestors 'self' http://localhost:* http://127.0.0.1:* https://*.builder.io; "
+        "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline';"
     )
-    # Don't set X-Frame-Options; CSP frame-ancestors is the modern way
-    if "X-Frame-Options" in resp.headers:
-        del resp.headers["X-Frame-Options"]
+
+    # Security headers
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["X-Frame-Options"] = "SAMEORIGIN"
+    resp.headers["X-XSS-Protection"] = "1; mode=block"
+    resp.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    resp.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+
     # Set CORS origin from request if it's in allowed list
     origin = request.headers.get('Origin')
-    if origin and any(origin.startswith(allowed.replace('*', '')) for allowed in ALLOWED_ORIGINS):
-        resp.headers["Access-Control-Allow-Origin"] = origin
+    if origin:
+        # Check if origin matches allowed patterns
+        for allowed in ALLOWED_ORIGINS:
+            if allowed == '*':
+                resp.headers["Access-Control-Allow-Origin"] = origin
+                break
+            elif allowed.startswith('https://*.'):
+                # Handle wildcard subdomains
+                allowed_domain = allowed.replace('https://*.', '')
+                if origin.endswith(allowed_domain) or origin == f"https://{allowed_domain}":
+                    resp.headers["Access-Control-Allow-Origin"] = origin
+                    break
+            elif origin == allowed or origin.startswith(allowed.replace('*', '')):
+                resp.headers["Access-Control-Allow-Origin"] = origin
+                break
+
     return resp
 
 
 # Admin config
 # Default admin credentials (can be overridden via environment variables)
 ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "admin@gmail.com")
+
+# Helper function for safe datetime comparison
+def is_token_expired(expires_at):
+    """
+    Safely check if a token has expired, handling both naive and aware datetimes.
+    Returns True if expired, False otherwise.
+    """
+    if not expires_at or not isinstance(expires_at, datetime.datetime):
+        return False
+
+    # Get current time in UTC
+    now = datetime.datetime.now(datetime.timezone.utc)
+
+    # If expires_at is naive (no timezone info), make it aware
+    if expires_at.tzinfo is None:
+        # Assume naive datetimes from DB are in UTC
+        expires_at = expires_at.replace(tzinfo=datetime.timezone.utc)
+
+    # Compare
+    return now > expires_at
+
+# Admin Authentication Decorator
+def require_admin_auth(f):
+    """Decorator to enforce Bearer token authentication and admin status"""
+    @wraps(f)
+    def decorated_function(*args, **kwargs):
+        auth_header = request.headers.get('Authorization', '')
+        token = ''
+
+        # Extract Bearer token
+        if auth_header.startswith('Bearer '):
+            token = auth_header.split(' ', 1)[1].strip()
+
+        if not token:
+            return jsonify({"error": "No Bearer token provided"}), 401
+
+        # Find user with valid token
+        user = users_collection.find_one({"session_token": token})
+        if not user:
+            return jsonify({"error": "Invalid or expired token"}), 401
+
+        # Check admin status
+        if not user.get("isAdmin", False):
+            return jsonify({"error": "Admin access required"}), 403
+
+        # Check token expiry
+        expires_at = user.get("token_expires_at")
+        if is_token_expired(expires_at):
+            users_collection.update_one({"_id": user["_id"]}, {"$unset": {"session_token": ""}})
+            return jsonify({"error": "Token expired"}), 401
+
+        # Attach user to request for downstream use
+        request.admin_user = user
+        return f(*args, **kwargs)
+    return decorated_function
 
 # Mongo
 MONGO_URI = os.getenv("MONGO_URI", "mongodb://127.0.0.1:27017/")
@@ -77,13 +160,77 @@ feedback_collection = db.feedback
 user_preferences = db.user_preferences
 cooking_feedback = db.cooking_feedback
 
-# Config
+# Create database indexes for security and performance
+def create_database_indexes():
+    """Create indexes for frequently queried fields"""
+    try:
+        # Auth and user management indexes
+        users_collection.create_index("email", unique=True)
+        users_collection.create_index("session_token")
+        users_collection.create_index([("token_expires_at", 1)], expireAfterSeconds=0)
+
+        # Recipe and content indexes
+        recipes_collection.create_index("name")
+        recipes_collection.create_index("cuisine")
+
+        # Pantry indexes
+        pantry_collection.create_index([("user", 1), ("added_at", -1)])
+
+        # Favorites indexes
+        favorites_collection.create_index([("user", 1), ("recipeId", 1)], unique=True)
+
+        # Feedback indexes
+        feedback_collection.create_index("recipeId")
+        feedback_collection.create_index("created_at")
+
+        print("✓ Database indexes created successfully")
+    except Exception as e:
+        print(f"⚠ Error creating database indexes: {str(e)}")
+
+# Create indexes on startup
+try:
+    create_database_indexes()
+except Exception as e:
+    print(f"Index creation failed: {str(e)}")
+
+# Security Configuration
+TOKEN_EXPIRY_HOURS = int(os.getenv('TOKEN_EXPIRY_HOURS', '24'))
+MAX_UPLOAD_SIZE = int(os.getenv('MAX_UPLOAD_SIZE', 5 * 1024 * 1024))  # 5MB
 UPLOAD_FOLDER = 'static/uploads'
 ALLOWED_EXTENSIONS = {'jpg', 'jpeg', 'png', 'gif', 'webp'}
+ALLOWED_MIME_TYPES = {'image/jpeg', 'image/png', 'image/gif', 'image/webp'}
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
 def allowed_file(filename):
     return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
+
+def validate_upload_file(file_obj):
+    """Comprehensive file upload validation"""
+    if not file_obj:
+        return False, "No file provided"
+
+    # Check file size
+    file_obj.seek(0, 2)
+    file_size = file_obj.tell()
+    file_obj.seek(0)
+
+    if file_size > MAX_UPLOAD_SIZE:
+        return False, f"File size exceeds {MAX_UPLOAD_SIZE // (1024*1024)}MB limit"
+
+    if file_size == 0:
+        return False, "File is empty"
+
+    # Check extension
+    if not allowed_file(file_obj.filename):
+        return False, "Invalid file extension"
+
+    # Check MIME type
+    from werkzeug.datastructures import FileStorage
+    mime_type = file_obj.content_type or 'application/octet-stream'
+    if mime_type not in ALLOWED_MIME_TYPES:
+        return False, f"Invalid file type: {mime_type}"
+
+    return True, "Valid"
 
 # Ensure a default admin user exists during development (only if ENABLE_ADMIN_SEED is true)
 try:
@@ -1560,17 +1707,38 @@ def voice_chat():
 
         ctx["servings"]=servings
         base=max(1,int(r.get("base_servings",2))); factor=servings/base
-        
-        scaled_ing = []
-        for ing in r.get("ingredients",[]):
-            qty=ing.get("qty",0); unit=ing.get("unit","")
-            new_qty = qty if not isinstance(qty,(int,float)) else round_qty(qty*factor)
-            scaled_ing.append({"name":ing.get("name"),"qty":new_qty,"unit":unit})
-        ctx["scaled_ingredients"] = scaled_ing
-        
-        ing_list = ", ".join([f"{i.get('name')}" for i in scaled_ing[:5]])
-        if len(scaled_ing) > 5:
-            ing_list += f", and {len(scaled_ing)-5} more"
+
+        # Use intelligent scaling like the manual /api/recipes/<id>/scale endpoint
+        def scale_ingredients_intelligently(items):
+            """Scale ingredients intelligently based on ingredient type detection"""
+            out = []
+            for ing in items or []:
+                qty = ing.get("qty", 0)
+                unit = ing.get("unit", "")
+                ing_name = ing.get("name", "").lower()
+
+                # Get category from ingredient name
+                category = get_ingredient_category(ing_name)
+
+                if isinstance(qty, (int, float)) and qty:
+                    # Use dynamic scaling based on ingredient type
+                    new_qty, new_unit = scale_ingredient_dynamically(qty, unit, factor, category, ing_name)
+                else:
+                    new_qty = qty
+                    new_unit = unit
+
+                out.append({"name": ing.get("name"), "qty": new_qty, "unit": new_unit})
+            return out
+
+        scaled_ing = scale_ingredients_intelligently(r.get("ingredients", []))
+        scaled_basic = scale_ingredients_intelligently(r.get("basic_ingredients", []))
+        ctx["scaled_ingredients"] = scaled_ing + scaled_basic
+
+        # Show first 5 ingredients in the voice response
+        all_scaled = scaled_ing + scaled_basic
+        ing_list = ", ".join([f"{i.get('name')}" for i in all_scaled[:5]])
+        if len(all_scaled) > 5:
+            ing_list += f", and {len(all_scaled)-5} more"
         
         ctx["phase"]="ingredients_check"
         reply = f"Okay, {servings} servings. You'll need {ing_list}. Do you have everything? Say 'yes' to continue or 'I don't have' something to mark it missing."
@@ -1726,34 +1894,24 @@ def auth_login():
         data = request.form.to_dict() or request.values.to_dict() or {}
     email = (data.get('email') or data.get('username') or '').strip()
     password = (data.get('pass') or data.get('password') or '').strip()
-    print('auth_login called with:', {'email': email, 'has_password': bool(password), 'content_type': request.content_type})
     if not email or not password:
-        print('auth_login missing email or password')
         return jsonify({"success":False,"error":"Email and password are required"}), 400
-    user=users_collection.find_one({"email":email})
+
+    user = users_collection.find_one({"email": email})
     # default admin pass from env
     DEFAULT_ADMIN_PASS = os.getenv('DEFAULT_ADMIN_PASS', 'admin123')
 
     # Check DB hash and allow admin default password fallback
+    check_hash_ok = False
     try:
-        user_exists = bool(user)
-        stored_hash = None
         if user:
             stored_hash = user.get("password", "")
-        # Compute check results safely
-        check_hash_ok = False
-        check_against_default = False
-        try:
             if stored_hash:
                 check_hash_ok = check_password_hash(stored_hash, password)
-                check_against_default = check_password_hash(stored_hash, DEFAULT_ADMIN_PASS)
-        except Exception as _e:
-            print('auth_login hash check error:', str(_e))
-        default_pass_match = (password == DEFAULT_ADMIN_PASS)
-        # Print details for debugging (avoid printing raw password)
-        print(f"auth_login debug: user_exists={user_exists}, stored_hash_len={len(stored_hash) if stored_hash else 0}, check_hash_ok={check_hash_ok}, check_against_default={check_against_default}, default_pass_match={default_pass_match}")
-    except Exception as _e:
-        print('auth_login debug error:', str(_e))
+    except Exception:
+        pass
+
+    default_pass_match = (password == DEFAULT_ADMIN_PASS)
 
     # Accept if password matches stored hash
     if user and check_hash_ok:
@@ -1762,37 +1920,81 @@ def auth_login():
     elif email.lower() == ADMIN_EMAIL.lower() and default_pass_match:
         try:
             hashed = generate_password_hash(DEFAULT_ADMIN_PASS)
-            users_collection.update_one({"email": ADMIN_EMAIL}, {"$set": {"email": ADMIN_EMAIL, "password": hashed, "isAdmin": True, "created_at": datetime.datetime.now(datetime.timezone.utc)}}, upsert=True)
+            users_collection.update_one(
+                {"email": ADMIN_EMAIL},
+                {
+                    "$set": {
+                        "email": ADMIN_EMAIL,
+                        "password": hashed,
+                        "isAdmin": True,
+                        "created_at": datetime.datetime.now(datetime.timezone.utc)
+                    }
+                },
+                upsert=True
+            )
             user = users_collection.find_one({"email": ADMIN_EMAIL})
-            print('auth_login: admin fallback used')
         except Exception as e:
-            print('auth_login admin fallback error:', str(e))
-            return jsonify({"success":False,"error":"Server error"}), 500
+            return jsonify({"success": False, "error": "Server error"}), 500
     else:
-        print('auth_login returning invalid credentials')
-        return jsonify({"success":False,"error":"Invalid credentials"}), 401
+        return jsonify({"success": False, "error": "Invalid credentials"}), 401
 
-    # Generate a secure random token
+    # Generate a secure random token with expiry
     token = secrets.token_urlsafe(32)
-    users_collection.update_one({"_id":user["_id"]},{"$set":{"session_token":token,"last_login":datetime.datetime.now(datetime.timezone.utc)}})
+    now = datetime.datetime.now(datetime.timezone.utc)
+    expires_at = now + datetime.timedelta(hours=TOKEN_EXPIRY_HOURS)
+
+    users_collection.update_one(
+        {"_id": user["_id"]},
+        {
+            "$set": {
+                "session_token": token,
+                "token_expires_at": expires_at,
+                "last_login": now
+            }
+        }
+    )
     print('auth_login success for', email)
-    return jsonify({"success":True,"token":token,"user":{"email":user.get('email'),"isAdmin": user.get("isAdmin", False)}})
+    return jsonify({
+        "success": True,
+        "token": token,
+        "expires_in": TOKEN_EXPIRY_HOURS * 3600,
+        "user": {"email": user.get('email'), "isAdmin": user.get("isAdmin", False)}
+    })
 
 @app.route('/api/auth/me', methods=['GET'])
 def auth_me():
-    # Check Authorization header Bearer <token>
+    # Check Authorization header Bearer <token> (required for security)
     auth = request.headers.get('Authorization','')
     token = ''
     if auth.startswith('Bearer '):
         token = auth.split(' ',1)[1].strip()
-    else:
-        token = request.args.get('token','')
+
     if not token:
-        return jsonify({"success":False,"error":"No token provided"}), 401
+        return jsonify({"success":False,"error":"No Bearer token provided"}), 401
+
     user = users_collection.find_one({"session_token": token})
     if not user:
         return jsonify({"success":False,"error":"Invalid token"}), 401
-    return jsonify({"success":True, "user": {"email": user.get('email'), "isAdmin": user.get('isAdmin', False)}})
+
+    # Check token expiry using safe comparison
+    expires_at = user.get("token_expires_at")
+    if is_token_expired(expires_at):
+        users_collection.update_one({"_id": user["_id"]}, {"$unset": {"session_token": ""}})
+        return jsonify({"success":False,"error":"Token expired"}), 401
+
+    # Return expiry time if it exists, ensuring it's timezone-aware
+    expiry_iso = None
+    if expires_at:
+        if isinstance(expires_at, datetime.datetime):
+            if expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=datetime.timezone.utc)
+            expiry_iso = expires_at.isoformat()
+
+    return jsonify({
+        "success": True,
+        "user": {"email": user.get('email'), "isAdmin": user.get('isAdmin', False)},
+        "token_expires_at": expiry_iso
+    })
 
 @app.route('/api/auth/logout', methods=['POST'])
 def auth_logout():
@@ -1807,26 +2009,6 @@ def auth_logout():
         return jsonify({"success":False,"error":"No token provided"}), 400
     users_collection.update_one({"session_token": token},{"$unset":{"session_token":""}})
     return jsonify({"success":True})
-
-# DEBUG: temporary endpoint to inspect users (enabled only in debug mode)
-@app.route('/api/debug/users', methods=['GET'])
-def debug_users():
-    if not app.debug:
-        return jsonify({"error":"Disabled"}), 403
-    try:
-        DEFAULT_ADMIN_PASS = os.getenv('DEFAULT_ADMIN_PASS', 'admin123')
-        users = []
-        for u in users_collection.find({}, {"_id":0, "email":1, "isAdmin":1, "password":1, "session_token":1}):
-            users.append({
-                "email": u.get('email'),
-                "isAdmin": u.get('isAdmin', False),
-                "session_token": u.get('session_token', ''),
-                "password_is_default": check_password_hash(u.get('password',''), DEFAULT_ADMIN_PASS)
-            })
-        return jsonify(users)
-    except Exception as e:
-        print('debug_users error:', str(e))
-        return jsonify({"error": str(e)}), 500
 
 @app.route('/api/pantry', methods=['GET','POST'])
 def pantry():
@@ -2126,11 +2308,9 @@ def feedback():
 
 # ===== Gemini preview and CSV approval =====
 @app.route('/api/admin/recipes/preview', methods=['POST'])
+@require_admin_auth
 def admin_recipe_preview():
     try:
-        admin_email = request.args.get("admin")
-        if not admin_email or admin_email != ADMIN_EMAIL:
-            return jsonify({"error": "Admin access only"}), 403
 
         # Accept JSON or form
         data = request.get_json() or {}
@@ -2147,30 +2327,47 @@ def admin_recipe_preview():
         if not api_key:
             return jsonify({"error":"GEMINI_API_KEY not set"}), 400
 
-        # Build Gemini text-only request. Ask for a single CSV row with 3 columns in double quotes.
+        # Build Gemini text-only request matching Indian recipe CSV format
+        # The CSV format is: RecipeName,Ingredients,Instructions
+        # Ingredients: comma-separated list (e.g., "250g rice, 2 eggs, 1 tbsp oil, 1 tsp salt")
+        # Instructions: period-separated steps as a single paragraph
         prompt = (
-            "Return exactly ONE CSV row (no header, no extra text) with THREE columns in double quotes:\n"
-            "1) RecipeName, 2) Ingredients for 2 SERVINGS (comma-separated), 3) Instructions (single paragraph).\n"
-            f"Dish: \"{dish_name}\"\n"
-            "IMPORTANT - Ingredients format for 2 SERVINGS baseline:\n"
-            "UNITS TO USE:\n"
-            "- Weight: grams (g) for rice, dal, paneer, vegetables, meat\n"
-            "- Oil/Ghee/Butter: tablespoons (tbsp) - '1 tbsp oil', '2 tbsp ghee'\n"
-            "- Milk/Water/Yogurt/Cream: cups - '1 cup milk', '2 cups water', '0.5 cup yogurt'\n"
-            "- Spices/Salt: teaspoons or tablespoons - '1 tsp salt', '0.5 tsp turmeric', '1 tbsp ginger paste'\n"
-            "- Count items: pieces - '1 onion', '2 green chillies', '3 cloves', '4 curry leaves'\n"
+            "You are an Indian recipe expert. Generate a recipe for the following dish in STRICT CSV format.\n"
+            "CRITICAL: Return ONLY the CSV row, nothing else. No markdown, no backticks, no explanation, no extra text.\n"
             "\n"
-            "EXAMPLES:\n"
-            "Rice/Dal: '250g rice', '100g urad dal', '200g paneer'\n"
-            "Oil/Ghee: '1 tbsp oil', '2 tbsp ghee', '1.5 tbsp butter'\n"
-            "Milk/Water: '1 cup milk', '2 cups water', '0.5 cup cream', '1 cup yogurt'\n"
-            "Spices: '1 tsp salt', '0.5 tsp turmeric', '1 tbsp ginger-garlic paste'\n"
-            "Count: '1 onion', '2 green chillies', '1 clove cardamom'\n"
+            "CSV Format: Exactly THREE columns in double quotes, separated by commas.\n"
+            "Column 1: Exact dish name (RecipeName)\n"
+            "Column 2: Ingredients for 2 SERVINGS (comma-separated list)\n"
+            "Column 3: Instructions as a single paragraph (steps separated by periods)\n"
             "\n"
-            "Example output:\n"
+            f"Dish to create: {dish_name}\n"
+            "\n"
+            "INGREDIENTS FORMAT (for 2 servings):\n"
+            "- Grains/Pulses: grams (g) - '250g rice', '100g urad dal', '200g paneer'\n"
+            "- Oil/Ghee/Butter: tablespoons (tbsp) - '1 tbsp oil', '2 tbsp ghee', '1.5 tbsp butter'\n"
+            "- Liquid (milk/water/yogurt/cream): cups - '1 cup milk', '2 cups water', '0.5 cup yogurt'\n"
+            "- Spices/Salt: teaspoons (tsp) or tablespoons (tbsp) - '1 tsp salt', '0.5 tsp turmeric', '1 tbsp ginger-garlic paste'\n"
+            "- Vegetables/Meat/Items: pieces or quantity - '1 onion', '2 green chillies', '200g chicken', '3 cloves garlic'\n"
+            "\n"
+            "INSTRUCTIONS FORMAT:\n"
+            "- Write as a single continuous paragraph\n"
+            "- Use periods (.) to separate distinct cooking steps\n"
+            "- Each complete instruction should end with a period\n"
+            "- Example: 'Boil water. Add rice and salt. Cook for 15 minutes. Let cool. Serve hot.'\n"
+            "\n"
+            "EXAMPLES OF VALID CSV ROWS:\n"
             '"Tea","1 cup water, 1 cup milk, 1 tea bag, 1 tsp sugar","Boil water. Add tea bag. Steep 3-5 minutes. Add milk and sugar. Serve hot."\n'
-            '"Masala Dosa","250g rice, 100g urad dal, 5g fenugreek seeds, 300g potatoes, 1 onion, 2 green chillies, 1 tbsp oil, 1 tsp salt","Soak rice and dal. Grind to batter. Ferment overnight. Make dosa on hot tawa with potato filling."\n'
-            "Respond ONLY with the single CSV row."
+            '"Masala Dosa","250g rice, 100g urad dal, 5g fenugreek, 300g potatoes, 1 onion, 2 green chillies, 1 tbsp oil, 1 tsp salt, 0.5 tsp turmeric","Soak rice and dal overnight. Grind to smooth batter. Ferment 6-8 hours. Boil potatoes with turmeric. Chop onion and green chillies. Heat tawa. Spread batter thin. Cook until golden. Add potato filling. Fold. Serve with sambar and chutney."\n'
+            '"Egg Fried Rice","200g cooked rice, 2 eggs, 100g mixed vegetables, 2 tbsp oil, 2 cloves garlic, 1 tsp soy sauce, salt to taste","Heat oil in wok. Add chopped garlic. Add vegetables. Stir-fry 2 minutes. Break eggs and scramble. Add cooked rice. Add soy sauce and salt. Mix well. Serve hot."\n'
+            "\n"
+            "IMPORTANT RULES:\n"
+            "1. Return ONLY a CSV row - nothing before or after\n"
+            "2. Use commas ONLY between the three columns, not within fields\n"
+            "3. Ingredients must be comma-separated list (NO periods in ingredients)\n"
+            "4. Instructions must use periods to separate steps (NO commas in instructions)\n"
+            "5. If an ingredient name contains a comma, describe it differently (e.g., 'ginger-garlic paste' not 'ginger, garlic paste')\n"
+            "6. Do not use line breaks or newlines - keep as single line\n"
+            "7. Match the Indian recipe style and cooking methods"
         )
         MODEL = os.getenv('GEMINI_MODEL', 'gemini-2.5-flash')
         url = f"https://generativelanguage.googleapis.com/v1/models/{MODEL}:generateContent?key={api_key}"
@@ -2188,13 +2385,39 @@ def admin_recipe_preview():
         except Exception:
             text = ''
 
-        # Find first CSV-like quoted row
-        m = re.search(r'\".*?\"\s*,\s*\".*?\"\s*,\s*\"[\s\S]*?\"', text)
-        if not m:
-            # fallback: try to use full text line
-            line = text.strip().splitlines()[0] if text.strip() else ''
-        else:
-            line = m.group(0)
+        if not text or not text.strip():
+            return jsonify({"error":"Gemini returned empty response","raw": ""}), 502
+
+        # Clean up the response: remove markdown code blocks if present
+        cleaned_text = text.strip()
+        # Remove markdown code blocks (```csv ... ``` or ``` ... ```)
+        cleaned_text = re.sub(r'```(?:csv|json)?\s*\n?', '', cleaned_text)
+        cleaned_text = re.sub(r'\n?```\s*$', '', cleaned_text)
+        # Remove common prefix text like "Here is the CSV row:" or "Here's the recipe:"
+        cleaned_text = re.sub(r'^[^"]*', '', cleaned_text)
+        cleaned_text = cleaned_text.strip()
+
+        # Try multiple regex patterns to find the CSV row
+        line = None
+        patterns = [
+            r'\"[^"]*\"\s*,\s*\"[^"]*\"\s*,\s*\"[^"]*\"',  # Simple pattern
+            r'\".*?\"\s*,\s*\".*?\"\s*,\s*\"[\s\S]*?\"',     # Original pattern with non-greedy matching
+            r'^"[^"]*","[^"]*",".*"$',                        # Alternative without escapes
+        ]
+
+        for pattern in patterns:
+            m = re.search(pattern, cleaned_text, re.MULTILINE | re.DOTALL)
+            if m:
+                line = m.group(0).strip()
+                break
+
+        # If still no match, try to extract the first non-empty line that looks like CSV
+        if not line:
+            for text_line in cleaned_text.split('\n'):
+                text_line = text_line.strip()
+                if text_line.startswith('"') and text_line.count('"') >= 6:  # At least 6 quotes for 3 fields
+                    line = text_line
+                    break
 
         if not line:
             return jsonify({"error":"Gemini response parsing failed","raw": text[:500]}), 502
@@ -2209,6 +2432,10 @@ def admin_recipe_preview():
             name = row[0].strip()
             ingredients = row[1].strip()
             instructions = row[2].strip()
+
+            # Validate that we have reasonable content
+            if not name or not ingredients or not instructions:
+                return jsonify({"error":"CSV fields are empty","raw": line}), 502
         except Exception as e:
             return jsonify({"error":"CSV parse failed","detail": str(e), "raw": line}), 502
 
@@ -2219,12 +2446,9 @@ def admin_recipe_preview():
         return jsonify({"error": str(e)}), 500
 
 @app.route('/api/admin/recipes/approve', methods=['POST'])
+@require_admin_auth
 def admin_recipe_approve():
     try:
-        admin_email = request.args.get("admin")
-        if not admin_email or admin_email != ADMIN_EMAIL:
-            return jsonify({"error": "Admin access only"}), 403
-
         # Support both JSON body and multipart form-data with file
         name = ''
         ingredients = ''
@@ -2238,11 +2462,15 @@ def admin_recipe_approve():
             instructions = (request.form.get('instructions') or '').strip()
             if 'photo' in request.files and request.files['photo'].filename:
                 photo = request.files['photo']
-                if allowed_file(photo.filename):
-                    filename = secure_filename(f"{datetime.datetime.now(datetime.timezone.utc).timestamp()}_{photo.filename}")
-                    filepath = os.path.join(UPLOAD_FOLDER, filename)
-                    photo.save(filepath)
-                    photo_url = f"/static/uploads/{filename}"
+                # Validate file upload
+                is_valid, validation_msg = validate_upload_file(photo)
+                if not is_valid:
+                    return jsonify({"error": validation_msg}), 400
+
+                filename = secure_filename(f"{datetime.datetime.now(datetime.timezone.utc).timestamp()}_{photo.filename}")
+                filepath = os.path.join(UPLOAD_FOLDER, filename)
+                photo.save(filepath)
+                photo_url = f"/static/uploads/{filename}"
         else:
             data = request.get_json() or {}
             name = (data.get('name') or '').strip()
@@ -2284,7 +2512,7 @@ def admin_recipe_approve():
             'ingredients_parsed': ing_objs,
             'instructions': instructions,
             'steps': steps,
-            'added_by': admin_email,
+            'added_by': request.admin_user.get('email'),
             'created_at': datetime.datetime.now(datetime.timezone.utc)
         })
 
